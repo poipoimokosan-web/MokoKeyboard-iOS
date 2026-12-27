@@ -1,0 +1,112 @@
+name: Build Gate1 unsigned IPA
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-gate1-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+
+jobs:
+  build:
+    name: Gate1 build (macOS)
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain versions
+        run: |
+          set -euo pipefail
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Static check (sources, plists, entitlements)
+        run: |
+          set -euo pipefail
+          python3 tools/verify_sources.py
+          plutil -lint MokoKeyboardApp/Info.plist
+          plutil -lint MokoKeyboardApp/MokoKeyboardApp.entitlements
+          plutil -lint MokoKeyboardExtension/Info.plist
+          plutil -lint MokoKeyboardExtension/MokoKeyboardExtension.entitlements
+
+      - name: Install XcodeGen
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          xcodegen generate --spec project.yml
+          test -d MokoKeyboard.xcodeproj
+          xcodebuild -list -project MokoKeyboard.xcodeproj
+
+      - name: Build unsigned app (Release, device, no code signing)
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project MokoKeyboard.xcodeproj \
+            -scheme MokoKeyboardApp \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$GITHUB_WORKSPACE/build/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Verify built products
+        run: |
+          set -euo pipefail
+          bash tools/verify_products.sh
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          bash tools/package_ipa.sh
+
+      - name: Package ad-hoc signed IPA for SideStore App Group
+        id: adhoc
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          bash tools/make_adhoc_ipa.sh
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MokoKeyboard-Gate1-unsigned.ipa
+          path: build/MokoKeyboard-Gate1-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload ad-hoc signed IPA
+        if: steps.adhoc.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MokoKeyboard-Gate1-adhoc-signed.ipa
+          path: build/MokoKeyboard-Gate1-adhoc-signed.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Summary
+        if: always()
+        run: |
+          set -euo pipefail
+          echo "== build products =="
+          ls -la build/*.ipa 2>/dev/null || true
+          shasum -a 256 build/*.ipa 2>/dev/null || true
