@@ -1,0 +1,68 @@
+name: MokoKeyboard
+
+options:
+  bundleIdPrefix: jp.moko.keyboard
+  deploymentTarget:
+    iOS: "16.0"
+  developmentLanguage: ja
+  createIntermediateGroups: true
+
+settings:
+  base:
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1"
+
+targets:
+  MokoKeyboardApp:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Shared/Sources
+      - path: MokoKeyboardApp/Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: jp.moko.keyboard.ios
+        PRODUCT_NAME: MokoKeyboardApp
+        INFOPLIST_FILE: MokoKeyboardApp/Info.plist
+        CODE_SIGN_ENTITLEMENTS: MokoKeyboardApp/MokoKeyboardApp.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+    dependencies:
+      - target: MokoKeyboardExtension
+        embed: true
+
+  MokoKeyboardExtension:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Shared/Sources
+      - path: MokoKeyboardExtension/Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: jp.moko.keyboard.ios.keyboard
+        PRODUCT_NAME: MokoKeyboardExtension
+        INFOPLIST_FILE: MokoKeyboardExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: MokoKeyboardExtension/MokoKeyboardExtension.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+
+schemes:
+  MokoKeyboardApp:
+    build:
+      targets:
+        MokoKeyboardApp: all
+    run:
+      config: Debug
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release

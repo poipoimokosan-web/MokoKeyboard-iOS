@@ -1,0 +1,50 @@
+# XcodeGen が project.yml から生成するもの（コミットしない）
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+*.xcuserstate
+
+# ビルド成果物
+build/
+DerivedData/
+*.ipa
+*.dSYM/
+*.xcarchive
+*.app/
+*.appex/
+
+# 辞書・学習データ（公開リポジトリには絶対に入れない）
+*.data
+*.db
+*.sqlite
+*.sqlite3
+*.lm
+*.tsv
+*learning*
+*user_dictionary*
+*dictionary*
+
+# 秘密値・署名まわり（絶対に入れない）
+*.p12
+*.pfx
+*.mobileprovision
+*.provisionprofile
+*.cer
+*.crt
+*.key
+*.jks
+*.keystore
+*.pem
+.env
+.env.*
+AuthKey_*.p8
+secrets/
+credentials*
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Python
+__pycache__/
+*.pyc
