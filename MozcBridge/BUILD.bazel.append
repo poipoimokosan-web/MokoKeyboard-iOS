@@ -1,0 +1,26 @@
+# === MOKO_IOS_BRIDGE_BEGIN ===
+# Appended to <mozc>/src/ios/BUILD.bazel by tools/prepare_mozc_ios.py (MokoKeyboard-iOS Gate 2).
+# Thin C bridge (MozcBridge.cc) + single arm64 static library (MozcEngine.xcframework.zip).
+
+cc_library(
+    name = "moko_mozc_bridge",
+    srcs = ["MozcBridge.cc"],
+    hdrs = ["MozcBridge.h"],
+    copts = ["-funsigned-char"],
+    linkstatic = True,
+    deps = [
+        ":ios_engine",
+        "//:macro",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+    ],
+)
+
+apple_static_xcframework(
+    name = "MozcEngine",
+    bundle_name = "MozcEngine",
+    deps = [":moko_mozc_bridge"],
+    ios = {"device": ["arm64"]},
+    minimum_os_versions = {"ios": "16.0"},
+)
+# === MOKO_IOS_BRIDGE_END ===

@@ -48,3 +48,7 @@ Thumbs.db
 # Python
 __pycache__/
 *.pyc
+
+# Gate 2: Mozc ビルド用の一時チェックアウト・Bazel キャッシュ（コミットしない）
+.moko-mozc/
+MozcData/*.data

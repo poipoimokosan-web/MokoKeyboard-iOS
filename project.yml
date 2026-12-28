@@ -43,6 +43,9 @@ targets:
     sources:
       - path: Shared/Sources
       - path: MokoKeyboardExtension/Sources
+      - path: MozcData
+        excludes:
+          - "README.md"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: jp.moko.keyboard.ios.keyboard
@@ -52,6 +55,11 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
+        # Gate 2: C bridge header (MozcBridge.h) and prebuilt static library built in CI
+        SWIFT_OBJC_BRIDGING_HEADER: MokoKeyboardExtension/Sources/MokoKeyboardExtension-Bridging-Header.h
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/MozcBridge"
+        LIBRARY_SEARCH_PATHS: "$(inherited) $(SRCROOT)/build/MozcEngine"
+        OTHER_LDFLAGS: "$(inherited) -lMozcEngine -lc++ -framework CoreFoundation -framework CoreGraphics"
 
 schemes:
   MokoKeyboardApp:

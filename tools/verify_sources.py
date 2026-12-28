@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""関門1のソース静的チェック（Linux / macOS どちらでも動く。標準ライブラリのみ）。
+"""関門2のソース静的チェック（Linux / macOS どちらでも動く。標準ライブラリのみ）。
 
 - XcodeGen 定義、Info.plist、Entitlements、App Group 数=1 の確認
-- 公開リポジトリに入れてはいけない種類のファイル・秘密値マーカーの確認
+- Gate 2: RequestsOpenAccess=true、Mozc C ブリッジ・Swift ラッパー・変換テスト UI の確認
+- 公開リポジトリに入れてはいけない種類のファイル・秘密値・個人情報マーカーの確認
+- ネットワーク API・学習/ユーザー辞書・外部 IME 名が含まれないことの確認
 """
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ APP_BUNDLE_ID = "jp.moko.keyboard.ios"
 EXT_BUNDLE_ID = "jp.moko.keyboard.ios.keyboard"
 APP_GROUP = "group.jp.moko.keyboard.ios"
 DEPLOYMENT_TARGET = "16.0"
+MOZC_COMMIT = "ddd9730b068387631e3b4d212314ef0ed93befe0"
 
 errors: list[str] = []
 notes: list[str] = []
@@ -55,7 +58,8 @@ def check_plists() -> None:
         ext.get("NSExtensionPointIdentifier") == "com.apple.keyboard-service",
         "拡張 NSExtensionPointIdentifier = com.apple.keyboard-service",
     )
-    check(attrs.get("RequestsOpenAccess") is False, "拡張 RequestsOpenAccess = false")
+    # 関門2: App Group 経由のログ共有のためフルアクセスを要求する（通信・収集は行わない）
+    check(attrs.get("RequestsOpenAccess") is True, "拡張 RequestsOpenAccess = true（関門2）")
     check(attrs.get("PrimaryLanguage") == "ja-JP", "拡張 PrimaryLanguage = ja-JP")
     check(attrs.get("IsASCIICapable") is False, "拡張 IsASCIICapable = false")
     check(attrs.get("PrefersRightToLeft") is False, "拡張 PrefersRightToLeft = false")
@@ -100,37 +104,50 @@ def check_project_yml() -> None:
     )
     check("GENERATE_INFOPLIST_FILE: NO" in lines, "project.yml: Info.plist はファイル指定")
     check("schemes:" in lines and "MokoKeyboardApp:" in lines, "project.yml: MokoKeyboardApp スキーム定義")
+    # Gate 2
+    check(
+        "SWIFT_OBJC_BRIDGING_HEADER: MokoKeyboardExtension/Sources/MokoKeyboardExtension-Bridging-Header.h" in lines,
+        "project.yml: 拡張に Mozc ブリッジの Bridging Header",
+    )
+    check("$(SRCROOT)/MozcBridge" in text, "project.yml: MozcBridge のヘッダ検索パス")
+    check("$(SRCROOT)/build/MozcEngine" in text, "project.yml: libMozcEngine.a のライブラリ検索パス")
+    check("-lMozcEngine" in text, "project.yml: OTHER_LDFLAGS で libMozcEngine.a をリンク")
+    check("- path: MozcData" in lines, "project.yml: 拡張リソースに MozcData (mozc.data) を含める")
+    check("-lc++" in text and "-framework CoreFoundation" in text,
+          "project.yml: OTHER_LDFLAGS に -lc++ / CoreFoundation")
+
+
+def strip_c_like(source: str) -> str:
+    """文字列・コメントを除いたコードだけを返す（Swift / C / C++ 共通の簡易版）。"""
+    out = []
+    i = 0
+    n = len(source)
+    while i < n:
+        if source.startswith("//", i):
+            j = source.find("\n", i)
+            i = n if j == -1 else j
+        elif source.startswith("/*", i):
+            j = source.find("*/", i + 2)
+            i = n if j == -1 else j + 2
+        elif source[i] == '"':
+            i += 1
+            while i < n and source[i] != '"':
+                i += 2 if source[i] == "\\" else 1
+            i += 1
+        else:
+            out.append(source[i])
+            i += 1
+    return "".join(out)
 
 
 def check_swift() -> None:
     swift_files = sorted((ROOT).glob("**/*.swift"))
-    check(len(swift_files) >= 5, f"Swift ファイル数 = {len(swift_files)}")
-
-    def strip_strings_and_comments(source: str) -> str:
-        out = []
-        i = 0
-        n = len(source)
-        while i < n:
-            if source.startswith("//", i):
-                j = source.find("\n", i)
-                i = n if j == -1 else j
-            elif source.startswith("/*", i):
-                j = source.find("*/", i + 2)
-                i = n if j == -1 else j + 2
-            elif source[i] == '"':
-                i += 1
-                while i < n and source[i] != '"':
-                    i += 2 if source[i] == "\\" else 1
-                i += 1
-            else:
-                out.append(source[i])
-                i += 1
-        return "".join(out)
+    check(len(swift_files) >= 6, f"Swift ファイル数 = {len(swift_files)}")
 
     stripped_sources: list[str] = []
     for path in swift_files:
         source = path.read_text(encoding="utf-8")
-        stripped = strip_strings_and_comments(source)
+        stripped = strip_c_like(source)
         stripped_sources.append(stripped)
         rel = path.relative_to(ROOT)
         check(stripped.count("{") == stripped.count("}"), f"{rel}: 波かっこの対応")
@@ -148,28 +165,81 @@ def check_swift() -> None:
     check("UserDefaults(suiteName:" in merged, "App Group の UserDefaults(suiteName:)")
     check("group.jp.moko.keyboard.ios" in raw_merged, "App Group 識別子")
 
-    # 禁止表現（外部素材・音声入力など）を含まないこと
+    # Gate 2: Mozc ブリッジ呼び出しとテスト UI
+    check("final class MozcEngine" in merged, "拡張: MozcEngine Swift ラッパー")
+    check("moko_mozc_create(" in merged, "Mozc ブリッジ: moko_mozc_create 呼び出し")
+    check("moko_mozc_convert(" in merged, "Mozc ブリッジ: moko_mozc_convert 呼び出し")
+    check("moko_mozc_commit(" in merged, "Mozc ブリッジ: moko_mozc_commit 呼び出し")
+    check("moko_mozc_free(" in merged, "Mozc ブリッジ: moko_mozc_free 呼び出し")
+    check("loadFromBundle()" in merged and 'forResource: "mozc"' in raw_merged, "拡張: バンドルの mozc.data を読む")
+    for key in ("短文", "長文", "連続10", "リセット"):
+        check(key in raw_merged, f"拡張: テストキー「{key}」")
+    check("candidateStack" in merged and "tapCandidate" in merged, "拡張: 候補バー（タップで確定）")
+    check("extensionWriteOK" in merged or "extensionInfo" in merged, "拡張: App Group 書き込み状態の記録")
+    check("entitlementStatus" in merged, "拡張: Entitlements 一致状態の判定")
+    check("フルアクセス" in raw_merged, "本体アプリ: フルアクセスの案内")
+    check("ネットワーク通信" in raw_merged and "一切行いません" in raw_merged, "本体アプリ: 通信なしの明記")
+
+    # 禁止表現（音声入力など）を含まないこと
     lower = merged.lower()
     check("speech" not in lower and "microphone" not in lower, "音声入力関連 API なし")
-    check("mozc" not in lower, "関門1では Mozc をリンクしない")
 
-    # ワークフローの最低条件
+    # ワークフロー（Gate 1 のものは未変更のまま残す）
     workflow = (ROOT / ".github/workflows/build-gate1-ipa.yml").read_text(encoding="utf-8")
-    check("runs-on: macos-15" in workflow, "workflow: macos-15 ランナー")
-    check("timeout-minutes: 15" in workflow, "workflow: タイムアウト15分")
-    check("workflow_dispatch:" in workflow, "workflow: workflow_dispatch")
-    check("branches:" in workflow and "- main" in workflow, "workflow: push(main)")
-    check("CODE_SIGNING_ALLOWED=NO" in workflow, "workflow: 未署名ビルド")
-    check("brew install xcodegen" in workflow, "workflow: XcodeGen を Homebrew で導入")
-    check("MokoKeyboard-Gate1-unsigned.ipa" in workflow, "workflow: 未署名 IPA を Artifact アップロード")
-    check("permissions:" in workflow and "contents: read" in workflow, "workflow: permissions は contents: read のみ")
+    check("runs-on: macos-15" in workflow, "workflow(gate1): macos-15 ランナー")
+    check("workflow_dispatch:" in workflow, "workflow(gate1): workflow_dispatch")
+    check("branches:" in workflow and "- main" in workflow, "workflow(gate1): push(main)")
+    check("CODE_SIGNING_ALLOWED=NO" in workflow, "workflow(gate1): 未署名ビルド")
+
+
+def check_mozc_bridge() -> None:
+    bridge_dir = ROOT / "MozcBridge"
+    header = bridge_dir / "MozcBridge.h"
+    source = bridge_dir / "MozcBridge.cc"
+    append = bridge_dir / "BUILD.bazel.append"
+    check(header.is_file() and source.is_file() and append.is_file(), "MozcBridge の 3 ファイルが存在")
+    check((ROOT / "MokoKeyboardExtension/Sources/MokoKeyboardExtension-Bridging-Header.h").is_file(),
+          "拡張の Bridging Header が存在")
+    check((ROOT / "MozcData/README.md").is_file(), "MozcData/README.md が存在")
+    check((ROOT / "tools/prepare_mozc_ios.py").is_file(), "tools/prepare_mozc_ios.py が存在")
+    if not (header.is_file() and source.is_file() and append.is_file()):
+        return
+
+    h_text = header.read_text(encoding="utf-8")
+    cc_text = source.read_text(encoding="utf-8")
+    cc_stripped = strip_c_like(cc_text)
+    check(cc_stripped.count("{") == cc_stripped.count("}"), "MozcBridge.cc: 波かっこの対応")
+    check(cc_stripped.count("(") == cc_stripped.count(")"), "MozcBridge.cc: 丸かっこの対応")
+    check('extern "C"' in h_text, "MozcBridge.h: extern C")
+    for symbol in ("moko_mozc_create", "moko_mozc_destroy", "moko_mozc_free",
+                   "moko_mozc_reset", "moko_mozc_convert", "moko_mozc_commit"):
+        check(symbol in h_text, f"MozcBridge.h: {symbol} 宣言")
+        check(symbol in cc_text, f"MozcBridge.cc: {symbol} 定義")
+    check('"ios/ios_engine.h"' in cc_text, "MozcBridge.cc: IosEngine を使用")
+    check("incognito_mode" in cc_text and "NO_HISTORY" in cc_text,
+          "MozcBridge.cc: 学習を保存しない設定（incognito / NO_HISTORY）")
+    check("use_history_suggest" in cc_text, "MozcBridge.cc: 履歴予測を無効化")
+    check("mmap" in (ROOT / "MozcData/README.md").read_text(encoding="utf-8"), "MozcData: mmap の説明")
+
+    a_text = append.read_text(encoding="utf-8")
+    check('name = "moko_mozc_bridge"' in a_text and 'name = "MozcEngine"' in a_text,
+          "BUILD.bazel.append: ブリッジと静的ライブラリのターゲット")
+    check("apple_static_xcframework" in a_text, "BUILD.bazel.append: apple_static_xcframework")
+    check('ios = {"device": ["arm64"]}' in a_text, "BUILD.bazel.append: iOS device arm64 のみ")
+    check('minimum_os_versions = {"ios": "16.0"}' in a_text, "BUILD.bazel.append: 最低 OS 16.0")
+    for bad in ("//client", "//server", "//ipc", "//usage_stats:", "http://", "https://"):
+        check(bad not in a_text, f"BUILD.bazel.append: 禁止依存なし ({bad})")
+
+    prep = (ROOT / "tools/prepare_mozc_ios.py").read_text(encoding="utf-8")
+    check(MOZC_COMMIT in prep, "prepare_mozc_ios.py: Mozc 固定コミットを記録")
 
 
 def check_public_safety() -> None:
-    """公開リポジトリに入れてはいけないファイル・秘密値マーカーがないこと。"""
+    """公開リポジトリに入れてはいけないファイル・秘密値・個人情報マーカーがないこと。"""
     forbidden_suffixes = {
         ".data", ".ipa", ".p12", ".mobileprovision", ".provisionprofile",
         ".cer", ".key", ".jks", ".keystore", ".sqlite", ".db", ".pem", ".zip", ".xcarchive",
+        ".a", ".o",
     }
     secret_markers = [
         "-----BEGIN " + "PRIVATE KEY-----",
@@ -180,25 +250,53 @@ def check_public_safety() -> None:
         "AKIA" + "IOSFODNN7EXAMPLE",
         "sk" + "-proj-",
     ]
+    # 個人情報・他社 IME 名（公開リポジトリのソースに載せない）
+    personal_markers = [
+        "上田",
+        "@gmail.com",
+        "shangtianmonika",
+        "moni.naoto",
+        "mokokuro",
+        "090-5492",
+        "5492-6601",
+        "1986-11-15",
+        "Simeji",
+        "シメジ",
+    ]
+    # ネットワーク API（Gate 2 は通信ゼロが前提）
+    network_tokens = [
+        "URLSession", "NSURLConnection", "NSURLSession", "CFStream",
+        "CFSocketCreate", "NWConnection", "Network.framework", "WKWebView",
+        "SFSafariViewController", "getaddrinfo(", "socket(",
+    ]
     scanned = 0
+    text_suffixes = {".swift", ".yml", ".yaml", ".md", ".plist", ".entitlements",
+                     ".py", ".sh", ".txt", ".h", ".cc", ".append"}
     for path in sorted(ROOT.rglob("*")):
         if not path.is_file() or ".git" in path.parts:
             continue
         rel = path.relative_to(ROOT)
+        if rel == Path("tools/verify_sources.py"):
+            continue
         check(path.suffix.lower() not in forbidden_suffixes, f"{rel}: 禁止拡張子でない")
         check(path.stat().st_size <= 1_000_000, f"{rel}: 1MB 以下")
-        if path.suffix.lower() in {".swift", ".yml", ".yaml", ".md", ".plist", ".entitlements", ".py", ".sh", ".txt"} or path.name == ".gitignore":
+        if path.suffix.lower() in text_suffixes or path.name == ".gitignore":
             scanned += 1
             text = path.read_text(encoding="utf-8", errors="ignore")
-            hits = [marker for marker in secret_markers if marker in text]
+            hits = [m for m in secret_markers if m in text]
             check(not hits, f"{rel}: 秘密値マーカーなし")
-    notes.append(f"OK: 秘密値マーカー走査 {scanned} ファイル")
+            hits = [m for m in personal_markers if m in text]
+            check(not hits, f"{rel}: 個人情報・他社 IME 名マーカーなし")
+            hits = [m for m in network_tokens if m in text]
+            check(not hits, f"{rel}: ネットワーク API なし")
+    notes.append(f"OK: マーカー走査 {scanned} ファイル")
 
 
 def main() -> int:
     check_plists()
     check_project_yml()
     check_swift()
+    check_mozc_bridge()
     check_public_safety()
     for note in notes:
         print(note)

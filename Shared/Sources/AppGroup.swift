@@ -19,6 +19,27 @@ private typealias SecTaskCopyValueForEntitlementFn = @convention(c) (
 enum AppGroup {
     static let configuredIdentifier = "group.jp.moko.keyboard.ios"
 
+    /// 署名の Entitlements に含まれる App Group と設定値の一致具合。
+    enum EntitlementStatus {
+        /// 設定値そのままの App Group が Entitlements にあった
+        case exact
+        /// SideStore 等が team ID 付きの名前（`<設定値>.<suffix>`）へ書き換えた
+        case prefixed
+        /// Entitlements はあるが設定値と無関係な名前
+        case mismatch
+        /// Entitlements から App Group を検出できなかった
+        case none
+
+        var shortText: String {
+            switch self {
+            case .exact: return "一致"
+            case .prefixed: return "接頭辞一致"
+            case .mismatch: return "別名"
+            case .none: return "未検出"
+            }
+        }
+    }
+
     struct Resolution {
         /// 実際に UserDefaults(suiteName:) へ渡す App Group 識別子
         let identifier: String
@@ -26,6 +47,15 @@ enum AppGroup {
         let entitledGroups: [String]
 
         var isFromEntitlement: Bool { !entitledGroups.isEmpty }
+
+        var entitlementStatus: EntitlementStatus {
+            if entitledGroups.isEmpty { return .none }
+            if entitledGroups.contains(AppGroup.configuredIdentifier) { return .exact }
+            if entitledGroups.contains(where: { $0.hasPrefix(AppGroup.configuredIdentifier + ".") }) {
+                return .prefixed
+            }
+            return .mismatch
+        }
     }
 
     static func resolve() -> Resolution {

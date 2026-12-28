@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# ビルド済みプロダクトの検証（macOS ランナー専用: plutil / PlistBuddy）。
+# ビルド済みプロダクトの検証（macOS ランナー専用: plutil / PlistBuddy / nm / xxd）。
+# 関門2: RequestsOpenAccess=true、mozc.data 同梱、Mozc ブリッジのリンク確認を含む。
 # 使い方: bash tools/verify_products.sh [ROOT] [APP_PATH]
 set -euo pipefail
 
@@ -35,14 +36,14 @@ POINT="$(pb "$APPEX/Info.plist" :NSExtension:NSExtensionPointIdentifier)"
 ok "NSExtensionPointIdentifier = $POINT"
 
 OPEN="$(pb "$APPEX/Info.plist" :NSExtension:NSExtensionAttributes:RequestsOpenAccess)"
-[ "$OPEN" = "false" ] || fail "RequestsOpenAccess が false でない: $OPEN"
+[ "$OPEN" = "true" ] || fail "RequestsOpenAccess が true でない: $OPEN"
 PRIMARY="$(pb "$APPEX/Info.plist" :NSExtension:NSExtensionAttributes:PrimaryLanguage)"
 [ "$PRIMARY" = "ja-JP" ] || fail "PrimaryLanguage 不一致: $PRIMARY"
 ASCII="$(pb "$APPEX/Info.plist" :NSExtension:NSExtensionAttributes:IsASCIICapable)"
 [ "$ASCII" = "false" ] || fail "IsASCIICapable が false でない: $ASCII"
 RTL="$(pb "$APPEX/Info.plist" :NSExtension:NSExtensionAttributes:PrefersRightToLeft)"
 [ "$RTL" = "false" ] || fail "PrefersRightToLeft が false でない: $RTL"
-ok "拡張 NSExtension 属性 OK (OpenAccess=false, PrimaryLanguage=ja-JP, ASCII=false, RTL=false)"
+ok "拡張 NSExtension 属性 OK (OpenAccess=true, PrimaryLanguage=ja-JP, ASCII=false, RTL=false)"
 
 PRINCIPAL="$(pb "$APPEX/Info.plist" :NSExtension:NSExtensionPrincipalClass)"
 echo "$PRINCIPAL" | grep -q 'KeyboardViewController$' || fail "NSExtensionPrincipalClass 不正: $PRINCIPAL"
@@ -61,5 +62,22 @@ for pair in \
   [ "$group0" = "group.jp.moko.keyboard.ios" ] || fail "$label App Group 名が違う: $group0"
   ok "$label Entitlements: App Group 1つ ($group0)"
 done
+
+# --- Gate 2: mozc.data と Mozc ブリッジの確認 ---
+
+DATA="$APPEX/mozc.data"
+[ -f "$DATA" ] || fail "appex に mozc.data が同梱されていない: $DATA"
+DATA_SIZE="$(stat -f%z "$DATA")"
+[ "$DATA_SIZE" -gt 15000000 ] || fail "mozc.data が小さすぎる: $DATA_SIZE bytes"
+[ "$DATA_SIZE" -lt 30000000 ] || fail "mozc.data が大きすぎる: $DATA_SIZE bytes"
+MAGIC="$(xxd -p -l 7 "$DATA" | tr -d '\n')"
+[ "$MAGIC" = "ef4d4f5a430d0a" ] || fail "mozc.data のマジック番号が違う: $MAGIC"
+ok "mozc.data 同梱 OK ($DATA_SIZE bytes, magic=$MAGIC)"
+
+nm -gU "$APPEX/MokoKeyboardExtension" 2>/dev/null | grep -q "_moko_mozc_create" \
+  || fail "appex に moko_mozc_create シンボルがない（libMozcEngine.a 未リンク）"
+nm -gU "$APPEX/MokoKeyboardExtension" 2>/dev/null | grep -q "_moko_mozc_convert" \
+  || fail "appex に moko_mozc_convert シンボルがない"
+ok "Mozc ブリッジのシンボル OK (moko_mozc_create / moko_mozc_convert)"
 
 echo "verify_products: ALL OK"

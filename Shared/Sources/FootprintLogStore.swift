@@ -9,6 +9,11 @@ struct FootprintLog: Equatable {
     var sessionCount: Int
     var sampleCount: Int
     var source: String
+    // 関門2: 拡張側から見た App Group / Mozc の状態（本体アプリでの突合用）
+    var extensionGroupIdentifier: String
+    var extensionEntitledGroups: [String]
+    var extensionWriteOK: Bool?
+    var mozcStatus: String
 
     static let empty = FootprintLog(
         launchBytes: nil,
@@ -17,7 +22,11 @@ struct FootprintLog: Equatable {
         updatedAt: nil,
         sessionCount: 0,
         sampleCount: 0,
-        source: ""
+        source: "",
+        extensionGroupIdentifier: "",
+        extensionEntitledGroups: [],
+        extensionWriteOK: nil,
+        mozcStatus: ""
     )
 
     var hasData: Bool {
@@ -35,6 +44,27 @@ enum FootprintLogStore {
         static let sessionCount = "gate1.memory.sessionCount"
         static let sampleCount = "gate1.memory.sampleCount"
         static let source = "gate1.memory.source"
+        // 関門2で追加
+        static let extensionGroupID = "gate2.ag.extensionGroupID"
+        static let extensionEntitledGroups = "gate2.ag.extensionEntitledGroups"
+        static let extensionWriteOK = "gate2.ag.extensionWriteOK"
+        static let mozcStatus = "gate2.mozc.status"
+    }
+
+    /// 拡張側から記録する追加情報。
+    struct ExtensionInfo {
+        var groupIdentifier: String
+        var entitledGroups: [String]
+        var mozcStatus: String
+
+        static let empty = ExtensionInfo(groupIdentifier: "", entitledGroups: [], mozcStatus: "")
+    }
+
+    /// 計測1回分の結果。
+    struct SampleResult {
+        let log: FootprintLog
+        /// 書き込んだ直後に同じ UserDefaults から読み戻せたか
+        let wrote: Bool
     }
 
     private static var defaults: UserDefaults? {
@@ -51,9 +81,12 @@ enum FootprintLogStore {
         bytes: UInt64,
         isLaunch: Bool,
         source: MemoryProbe.Source,
+        extensionInfo: ExtensionInfo = .empty,
         now: Date = Date()
-    ) -> FootprintLog {
-        guard let defaults = defaults else { return .empty }
+    ) -> SampleResult {
+        guard let defaults = defaults else {
+            return SampleResult(log: .empty, wrote: false)
+        }
         let existing = load(from: defaults)
         var updated = existing
 
@@ -69,8 +102,16 @@ enum FootprintLogStore {
         updated.sampleCount = existing.sampleCount + 1
         updated.source = source.rawValue
 
+        updated.extensionGroupIdentifier = extensionInfo.groupIdentifier
+        updated.extensionEntitledGroups = extensionInfo.entitledGroups
+        updated.mozcStatus = extensionInfo.mozcStatus
+
         write(updated, to: defaults)
-        return updated
+        let readBack = defaults.object(forKey: Key.latest) != nil
+            && UInt64(defaults.integer(forKey: Key.latest)) == bytes
+        updated.extensionWriteOK = readBack
+        write(updated, to: defaults)
+        return SampleResult(log: updated, wrote: readBack)
     }
 
     static func reset() {
@@ -82,7 +123,11 @@ enum FootprintLogStore {
             Key.updatedAt,
             Key.sessionCount,
             Key.sampleCount,
-            Key.source
+            Key.source,
+            Key.extensionGroupID,
+            Key.extensionEntitledGroups,
+            Key.extensionWriteOK,
+            Key.mozcStatus
         ]
         for key in keys {
             defaults.removeObject(forKey: key)
@@ -91,14 +136,25 @@ enum FootprintLogStore {
     }
 
     private static func load(from defaults: UserDefaults) -> FootprintLog {
-        FootprintLog(
+        let entitled = defaults.stringArray(forKey: Key.extensionEntitledGroups) ?? []
+        let writeOK: Bool?
+        if defaults.object(forKey: Key.extensionWriteOK) != nil {
+            writeOK = defaults.bool(forKey: Key.extensionWriteOK)
+        } else {
+            writeOK = nil
+        }
+        return FootprintLog(
             launchBytes: storedBytes(defaults, Key.launch),
             latestBytes: storedBytes(defaults, Key.latest),
             peakBytes: storedBytes(defaults, Key.peak),
             updatedAt: defaults.object(forKey: Key.updatedAt) as? Date,
             sessionCount: defaults.integer(forKey: Key.sessionCount),
             sampleCount: defaults.integer(forKey: Key.sampleCount),
-            source: defaults.string(forKey: Key.source) ?? ""
+            source: defaults.string(forKey: Key.source) ?? "",
+            extensionGroupIdentifier: defaults.string(forKey: Key.extensionGroupID) ?? "",
+            extensionEntitledGroups: entitled,
+            extensionWriteOK: writeOK,
+            mozcStatus: defaults.string(forKey: Key.mozcStatus) ?? ""
         )
     }
 
@@ -132,6 +188,14 @@ enum FootprintLogStore {
         defaults.set(log.sessionCount, forKey: Key.sessionCount)
         defaults.set(log.sampleCount, forKey: Key.sampleCount)
         defaults.set(log.source, forKey: Key.source)
+        defaults.set(log.extensionGroupIdentifier, forKey: Key.extensionGroupID)
+        defaults.set(log.extensionEntitledGroups, forKey: Key.extensionEntitledGroups)
+        if let writeOK = log.extensionWriteOK {
+            defaults.set(writeOK, forKey: Key.extensionWriteOK)
+        } else {
+            defaults.removeObject(forKey: Key.extensionWriteOK)
+        }
+        defaults.set(log.mozcStatus, forKey: Key.mozcStatus)
         // cfprefsd 経由で別プロセス（本体アプリ／拡張）へ早く反映させるため同期する。
         // iOS 12 以降は非推奨 API だが App Group 共有の定番で、動作に問題はない。
         _ = defaults.synchronize()
