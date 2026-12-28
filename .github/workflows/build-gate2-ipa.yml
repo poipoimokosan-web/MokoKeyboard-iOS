@@ -1,0 +1,260 @@
+name: Build Gate2 unsigned IPA (Mozc)
+
+# 関門2: 固定コミットの google/mozc を Bazel でビルドし、
+# 薄い C ブリッジ + 単一静的ライブラリ libMozcEngine.a と mozc.data を
+# キーボード拡張へ同梱した未署名 IPA / SideStore 用 ad-hoc 署名 IPA を作る。
+#
+# 事前準備（リポジトリ側）:
+#   - このファイルを .github/workflows/build-gate2-ipa.yml としてコミットする
+#   - mozc.data は CI が生成して MozcData/ に置くため、リポジトリには入れない（*.data は gitignore 済み）
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-gate2-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+  USE_BAZEL_VERSION: "6.5.0"
+  MOZC_COMMIT: "ddd9730b068387631e3b4d212314ef0ed93befe0"
+
+jobs:
+  build:
+    name: Gate2 build (macOS arm64, Mozc + XcodeGen + unsigned IPA)
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Show toolchain versions
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          xcode-select -p
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          bazelisk --version
+          python3 --version
+          df -h /
+
+      - name: Static check (sources, plists, entitlements)
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tools/prepare_mozc_ios.py
+          python3 tools/verify_sources.py
+          bash -n tools/package_ipa.sh
+          bash -n tools/make_adhoc_ipa.sh
+          bash -n tools/verify_products.sh
+          plutil -lint MokoKeyboardApp/Info.plist
+          plutil -lint MokoKeyboardApp/MokoKeyboardApp.entitlements
+          plutil -lint MokoKeyboardExtension/Info.plist
+          plutil -lint MokoKeyboardExtension/MokoKeyboardExtension.entitlements
+
+      - name: Install XcodeGen
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen --version
+
+      # --- 1. Mozc ソース取得（固定コミット・必要サブモジュールのみ） ---
+      - name: Cache Mozc source checkout
+        uses: actions/cache@v4
+        with:
+          path: .moko-mozc/mozc
+          key: mozc-src-${{ env.MOZC_COMMIT }}
+
+      - name: Fetch Mozc source at pinned commit
+        run: |
+          set -euo pipefail
+          MOZC_DIR="$GITHUB_WORKSPACE/.moko-mozc/mozc"
+          if [ ! -f "$MOZC_DIR/src/ios/ios_engine.cc" ]; then
+            rm -rf "$MOZC_DIR"
+            mkdir -p "$MOZC_DIR"
+            git -C "$MOZC_DIR" init -q
+            git -C "$MOZC_DIR" remote add origin https://github.com/google/mozc.git
+            git -C "$MOZC_DIR" fetch --depth 1 origin "$MOZC_COMMIT"
+            git -C "$MOZC_DIR" checkout -q FETCH_HEAD
+          fi
+          for sub in src/third_party/abseil-cpp src/third_party/protobuf src/third_party/gtest src/third_party/japanese_usage_dictionary; do
+            if [ -z "$(ls -A "$MOZC_DIR/$sub" 2>/dev/null)" ]; then
+              git -C "$MOZC_DIR" submodule update --init --depth 1 "$sub"
+            fi
+          done
+          git -C "$MOZC_DIR" rev-parse HEAD
+          ls "$MOZC_DIR/src/third_party/abseil-cpp" | head -3
+          ls "$MOZC_DIR/src/third_party/protobuf" | head -3
+          ls "$MOZC_DIR/src/third_party/japanese_usage_dictionary" | head -3
+
+      # --- 2. Bazel 出力のキャッシュ（初回は 10〜30 分かかるため 2 回目以降を短縮） ---
+      - name: Cache Bazel output and repository cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .moko-mozc/bazel-root
+            .moko-mozc/bazel-repo-cache
+          key: bazel-mozc-${{ runner.os }}-${{ runner.arch }}-${{ env.MOZC_COMMIT }}-${{ hashFiles('MozcBridge/**', 'tools/prepare_mozc_ios.py') }}
+          restore-keys: |
+            bazel-mozc-${{ runner.os }}-${{ runner.arch }}-${{ env.MOZC_COMMIT }}-
+
+      # --- 3. Mozc チェックアウトへ関門2の配線を適用 ---
+      - name: Patch Mozc for iOS and add C bridge
+        run: |
+          set -euo pipefail
+          python3 tools/prepare_mozc_ios.py "$GITHUB_WORKSPACE/.moko-mozc/mozc"
+          grep -n "moko_mozc_bridge" "$GITHUB_WORKSPACE/.moko-mozc/mozc/src/ios/BUILD.bazel"
+          grep -n "MozcEngine" "$GITHUB_WORKSPACE/.moko-mozc/mozc/src/ios/BUILD.bazel" | head -5
+
+      # --- 4. mozc.data（OSS 辞書）をホスト macOS で生成 ---
+      - name: Build mozc.data (OSS dataset for host macOS)
+        run: |
+          set -euo pipefail
+          MOZC_DIR="$GITHUB_WORKSPACE/.moko-mozc/mozc"
+          BAZEL_ROOT="$GITHUB_WORKSPACE/.moko-mozc/bazel-root"
+          BAZEL_REPO="$GITHUB_WORKSPACE/.moko-mozc/bazel-repo-cache"
+          mkdir -p "$BAZEL_ROOT" "$BAZEL_REPO" "$GITHUB_WORKSPACE/MozcData"
+          cd "$MOZC_DIR/src"
+          bazelisk --output_user_root="$BAZEL_ROOT" build \
+            --repository_cache="$BAZEL_REPO" \
+            --config oss_macos \
+            //data_manager/oss:mozc_dataset_for_oss
+          cp -f bazel-bin/data_manager/oss/mozc.data "$GITHUB_WORKSPACE/MozcData/mozc.data"
+          ls -la "$GITHUB_WORKSPACE/MozcData/mozc.data"
+          shasum -a 256 "$GITHUB_WORKSPACE/MozcData/mozc.data"
+          od -An -tx1 -N8 "$GITHUB_WORKSPACE/MozcData/mozc.data"
+
+      # --- 5. iOS device arm64 向け Mozc 静的ライブラリをビルド ---
+      - name: Build Mozc static library for iOS arm64
+        run: |
+          set -euo pipefail
+          MOZC_DIR="$GITHUB_WORKSPACE/.moko-mozc/mozc"
+          BAZEL_ROOT="$GITHUB_WORKSPACE/.moko-mozc/bazel-root"
+          BAZEL_REPO="$GITHUB_WORKSPACE/.moko-mozc/bazel-repo-cache"
+          cd "$MOZC_DIR/src"
+          # --define TARGET=ios: mozc_select の ios 分岐（macOS 専用の watchdog/process を含まない）
+          # --copt=-DMOZC_BUILD: OSS の iOS 分岐では未定義のためブランディング用マクロを補う
+          bazelisk --output_user_root="$BAZEL_ROOT" build \
+            --repository_cache="$BAZEL_REPO" \
+            --define TARGET=ios \
+            --copt=-DMOZC_BUILD \
+            --objccopt=-DMOZC_BUILD \
+            -c opt \
+            //ios:MozcEngine
+
+      - name: Extract and verify MozcEngine static library
+        run: |
+          set -euo pipefail
+          MOZC_DIR="$GITHUB_WORKSPACE/.moko-mozc/mozc"
+          XCF_ZIP="$MOZC_DIR/src/bazel-bin/ios/MozcEngine.xcframework.zip"
+          ls -la "$MOZC_DIR/src/bazel-bin/ios/" || true
+          [ -f "$XCF_ZIP" ] || { echo "NG: $XCF_ZIP not found"; exit 1; }
+          rm -rf "$GITHUB_WORKSPACE/build/MozcEngine"
+          mkdir -p "$GITHUB_WORKSPACE/build/MozcEngine/xcframework"
+          unzip -q -o "$XCF_ZIP" -d "$GITHUB_WORKSPACE/build/MozcEngine/xcframework"
+          find "$GITHUB_WORKSPACE/build/MozcEngine/xcframework" -type f | sort | head -40
+          STATIC_LIB="$(find "$GITHUB_WORKSPACE/build/MozcEngine/xcframework" -type f -name 'MozcEngine' | head -1)"
+          [ -n "$STATIC_LIB" ] || { echo "NG: static library MozcEngine not found in xcframework"; exit 1; }
+          cp -f "$STATIC_LIB" "$GITHUB_WORKSPACE/build/MozcEngine/libMozcEngine.a"
+          ls -la "$GITHUB_WORKSPACE/build/MozcEngine/libMozcEngine.a"
+          file "$GITHUB_WORKSPACE/build/MozcEngine/libMozcEngine.a" || true
+          lipo -info "$GITHUB_WORKSPACE/build/MozcEngine/libMozcEngine.a"
+          lipo -info "$GITHUB_WORKSPACE/build/MozcEngine/libMozcEngine.a" | grep -q "arm64"
+          ar -t "$GITHUB_WORKSPACE/build/MozcEngine/libMozcEngine.a" | wc -l
+          nm -g "$GITHUB_WORKSPACE/build/MozcEngine/libMozcEngine.a" | grep -q "_moko_mozc_create"
+          nm -g "$GITHUB_WORKSPACE/build/MozcEngine/libMozcEngine.a" | grep -q "_moko_mozc_convert"
+          nm -g "$GITHUB_WORKSPACE/build/MozcEngine/libMozcEngine.a" | grep -q "_moko_mozc_commit"
+          echo "OK: libMozcEngine.a contains moko_mozc_create / moko_mozc_convert / moko_mozc_commit"
+
+      # --- 6. Xcode プロジェクト生成 & 未署名ビルド ---
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          ls -la MozcData/
+          test -f MozcData/mozc.data
+          test -f build/MozcEngine/libMozcEngine.a
+          xcodegen generate --spec project.yml
+          test -d MokoKeyboard.xcodeproj
+          xcodebuild -list -project MokoKeyboard.xcodeproj
+
+      - name: Build unsigned app (Release, device, no code signing)
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project MokoKeyboard.xcodeproj \
+            -scheme MokoKeyboardApp \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$GITHUB_WORKSPACE/build/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Verify built products
+        run: |
+          set -euo pipefail
+          bash tools/verify_products.sh
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          bash tools/package_ipa.sh \
+            "$GITHUB_WORKSPACE" \
+            "$GITHUB_WORKSPACE/build/DerivedData/Build/Products/Release-iphoneos/MokoKeyboardApp.app" \
+            "$GITHUB_WORKSPACE/build/MokoKeyboard-Gate2-unsigned.ipa"
+
+      - name: Package ad-hoc signed IPA for SideStore App Group
+        id: adhoc
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          bash tools/make_adhoc_ipa.sh \
+            "$GITHUB_WORKSPACE" \
+            "$GITHUB_WORKSPACE/build/DerivedData/Build/Products/Release-iphoneos/MokoKeyboardApp.app" \
+            "$GITHUB_WORKSPACE/build/MokoKeyboard-Gate2-adhoc-signed.ipa"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MokoKeyboard-Gate2-unsigned.ipa
+          path: build/MokoKeyboard-Gate2-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload ad-hoc signed IPA
+        if: steps.adhoc.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MokoKeyboard-Gate2-adhoc-signed.ipa
+          path: build/MokoKeyboard-Gate2-adhoc-signed.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Summary
+        if: always()
+        run: |
+          set -euo pipefail
+          echo "== build products =="
+          ls -la build/*.ipa 2>/dev/null || true
+          shasum -a 256 build/*.ipa 2>/dev/null || true
+          echo "== mozc.data =="
+          ls -la MozcData/mozc.data 2>/dev/null || true
+          shasum -a 256 MozcData/mozc.data 2>/dev/null || true
+          echo "== libMozcEngine.a =="
+          ls -la build/MozcEngine/libMozcEngine.a 2>/dev/null || true
+          lipo -info build/MozcEngine/libMozcEngine.a 2>/dev/null || true
