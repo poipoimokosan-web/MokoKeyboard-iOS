@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ビルド済みプロダクトの検証（macOS ランナー専用: plutil / PlistBuddy / nm / xxd）。
+# ビルド済みプロダクトの検証（macOS ランナー専用: plutil / PlistBuddy / nm / od）。
 # 関門2: RequestsOpenAccess=true、mozc.data 同梱、Mozc ブリッジのリンク確認を含む。
 # 使い方: bash tools/verify_products.sh [ROOT] [APP_PATH]
 set -euo pipefail
@@ -70,7 +70,7 @@ DATA="$APPEX/mozc.data"
 DATA_SIZE="$(stat -f%z "$DATA")"
 [ "$DATA_SIZE" -gt 15000000 ] || fail "mozc.data が小さすぎる: $DATA_SIZE bytes"
 [ "$DATA_SIZE" -lt 30000000 ] || fail "mozc.data が大きすぎる: $DATA_SIZE bytes"
-MAGIC="$(xxd -p -l 7 "$DATA" | tr -d '\n')"
+MAGIC="$(od -An -tx1 -N7 "$DATA" | tr -d ' \n')"
 [ "$MAGIC" = "ef4d4f5a430d0a" ] || fail "mozc.data のマジック番号が違う: $MAGIC"
 ok "mozc.data 同梱 OK ($DATA_SIZE bytes, magic=$MAGIC)"
 
