@@ -1,6 +1,6 @@
 import Foundation
 
-/// 関門2: C ブリッジ（MozcBridge.h）経由で libMozcEngine.a の変換エンジンを呼ぶ薄いラッパー。
+/// 関門2〜3: C ブリッジ（MozcBridge.h）経由で libMozcEngine.a の変換エンジンを呼ぶ薄いラッパー。
 /// 辞書 mozc.data は拡張バンドルに同梱され、エンジンが読み取り専用で mmap して使う。
 final class MozcEngine {
     private var handle: OpaquePointer?
@@ -49,6 +49,19 @@ final class MozcEngine {
         let candidates: [String]
     }
 
+    /// 候補を 1 つ確定した結果。
+    /// 複数文節の文の途中では、確定した文節（text）に加えて、
+    /// 残りの composing（remainingPreedit / remainingCandidates）が返る。
+    struct CommitOutcome {
+        let text: String
+        let remainingPreedit: String
+        let remainingCandidates: [String]
+
+        var hasRemaining: Bool {
+            return !remainingPreedit.isEmpty
+        }
+    }
+
     /// かな読みを変換し、プリエディットと候補一覧を返す。
     func convert(_ reading: String, maxCandidates: Int32 = 30) -> (result: ConversionResult?, error: String?) {
         guard let handle = handle else {
@@ -80,19 +93,38 @@ final class MozcEngine {
     }
 
     /// 直前の変換結果から index 番目の候補を確定する。
-    func commitCandidate(at index: Int) -> (text: String?, error: String?) {
+    /// 残りの composing があれば Mozc のコンテキストを維持したまま返す（複数文節対応）。
+    func commitCandidate(at index: Int) -> (outcome: CommitOutcome?, error: String?) {
         guard let handle = handle else {
             return (nil, "engine not loaded")
         }
+        var preeditPointer: UnsafeMutablePointer<CChar>?
+        var candidatesPointer: UnsafeMutablePointer<CChar>?
+        var remainingCount: Int32 = 0
         var errorPointer: UnsafeMutablePointer<CChar>?
-        let resultPointer = moko_mozc_commit(handle, Int32(index), &errorPointer)
+        let resultPointer = moko_mozc_commit_ex(
+            handle,
+            Int32(index),
+            &preeditPointer,
+            &candidatesPointer,
+            &remainingCount,
+            &errorPointer
+        )
         let error = Self.takeString(errorPointer)
-        if let resultPointer = resultPointer {
-            let text = String(cString: resultPointer)
-            moko_mozc_free(UnsafeMutableRawPointer(resultPointer))
-            return (text, nil)
+        let remainingPreedit = Self.takeString(preeditPointer)
+        let joined = Self.takeString(candidatesPointer)
+        guard let resultPointer = resultPointer else {
+            return (nil, error.isEmpty ? "commit failed" : error)
         }
-        return (nil, error.isEmpty ? "commit failed" : error)
+        let text = String(cString: resultPointer)
+        moko_mozc_free(UnsafeMutableRawPointer(resultPointer))
+        let remainingCandidates = joined.isEmpty ? [] : joined.components(separatedBy: "\n")
+        let outcome = CommitOutcome(
+            text: text,
+            remainingPreedit: remainingPreedit,
+            remainingCandidates: remainingCandidates
+        )
+        return (outcome, nil)
     }
 
     private static func takeString(_ pointer: UnsafeMutablePointer<CChar>?) -> String {

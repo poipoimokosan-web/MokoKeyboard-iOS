@@ -83,6 +83,8 @@ grep -q "_moko_mozc_create" "$NM_OUT" \
   || fail "appex に moko_mozc_create シンボルがない（libMozcEngine.a 未リンク）"
 grep -q "_moko_mozc_convert" "$NM_OUT" \
   || fail "appex に moko_mozc_convert シンボルがない"
-ok "Mozc ブリッジのシンボル OK (moko_mozc_create / moko_mozc_convert)"
+grep -q "_moko_mozc_commit_ex" "$NM_OUT" \
+  || fail "appex に moko_mozc_commit_ex シンボルがない（関門3: 複数文節対応）"
+ok "Mozc ブリッジのシンボル OK (moko_mozc_create / moko_mozc_convert / moko_mozc_commit_ex)"
 
 echo "verify_products: ALL OK"

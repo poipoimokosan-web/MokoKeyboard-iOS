@@ -60,8 +60,41 @@ int moko_mozc_convert(
  * Commits the candidate at |index| of the last successful conversion.
  * Returns a malloc'ed UTF-8 committed string on success, or NULL on failure
  * with |out_error| set. Free the result with moko_mozc_free().
+ *
+ * This resets the remaining conversion context after committing.
  */
 char *moko_mozc_commit(MokoMozcEngine *engine, int index, char **out_error);
+
+/*
+ * Gate 3: commits the candidate at |index| of the last conversion (or of the
+ * last moko_mozc_commit_ex() call) and reports what is still composing.
+ *
+ * When the reading has multiple segments (for example "kyouhaiitenki" with
+ * the candidate "kyou" for the first segment), Mozc commits only the first
+ * segment and keeps the rest of the reading composing. Unlike
+ * moko_mozc_commit(), this function does NOT reset that remaining
+ * composition: it returns the committed text, the remaining preedit and the
+ * remaining candidates. The remaining candidate list becomes the "last
+ * conversion" for a following moko_mozc_commit_ex() call, so the keyboard
+ * can keep committing the rest of the sentence.
+ *
+ * Returns a malloc'ed UTF-8 committed string on success, or NULL on failure
+ * with |out_error| set. Free the result with moko_mozc_free().
+ * Any out pointer may be NULL when not needed.
+ *
+ * On success:
+ *   |out_remaining_preedit|          malloc'ed UTF-8 remaining preedit (may be
+ *                                    empty when nothing remains composing)
+ *   |out_remaining_candidates|       malloc'ed UTF-8 candidates joined by '\n'
+ *   |out_remaining_candidate_count|  number of remaining candidates
+ */
+char *moko_mozc_commit_ex(
+    MokoMozcEngine *engine,
+    int index,
+    char **out_remaining_preedit,
+    char **out_remaining_candidates,
+    int *out_remaining_candidate_count,
+    char **out_error);
 
 #ifdef __cplusplus
 }

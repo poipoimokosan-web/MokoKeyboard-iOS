@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""関門2のソース静的チェック（Linux / macOS どちらでも動く。標準ライブラリのみ）。
+"""関門2〜3のソース静的チェック（Linux / macOS どちらでも動く。標準ライブラリのみ）。
 
 - XcodeGen 定義、Info.plist、Entitlements、App Group 数=1 の確認
 - Gate 2: RequestsOpenAccess=true、Mozc C ブリッジ・Swift ラッパー・変換テスト UI の確認
+- Gate 3: 12 キーフリック UI（かな配列・フリック先・小゛゜・ABC/123 モード・複数文節確定）の確認
 - 公開リポジトリに入れてはいけない種類のファイル・秘密値・個人情報マーカーの確認
 - ネットワーク API・学習/ユーザー辞書・外部 IME 名が含まれないことの確認
 """
@@ -115,6 +116,11 @@ def check_project_yml() -> None:
     check("- path: MozcData" in lines, "project.yml: 拡張リソースに MozcData (mozc.data) を含める")
     check("-lc++" in text and "-framework CoreFoundation" in text,
           "project.yml: OTHER_LDFLAGS に -lc++ / CoreFoundation")
+    # Gate 3: キーボードの Swift ソース（FlickKeyView / KeyGridView / KeyLayouts）は Sources 配下に置く
+    ext_sources = ROOT / "MokoKeyboardExtension" / "Sources"
+    for name in ("KeyboardViewController.swift", "MozcEngine.swift", "FlickKeyView.swift",
+                 "KeyGridView.swift", "KeyLayouts.swift"):
+        check((ext_sources / name).is_file(), f"拡張ソース: {name} が存在")
 
 
 def strip_c_like(source: str) -> str:
@@ -142,7 +148,7 @@ def strip_c_like(source: str) -> str:
 
 def check_swift() -> None:
     swift_files = sorted((ROOT).glob("**/*.swift"))
-    check(len(swift_files) >= 6, f"Swift ファイル数 = {len(swift_files)}")
+    check(len(swift_files) >= 10, f"Swift ファイル数 = {len(swift_files)}")
 
     stripped_sources: list[str] = []
     for path in swift_files:
@@ -165,20 +171,61 @@ def check_swift() -> None:
     check("UserDefaults(suiteName:" in merged, "App Group の UserDefaults(suiteName:)")
     check("group.jp.moko.keyboard.ios" in raw_merged, "App Group 識別子")
 
-    # Gate 2: Mozc ブリッジ呼び出しとテスト UI
+    # Gate 2〜3: Mozc ブリッジ呼び出し
     check("final class MozcEngine" in merged, "拡張: MozcEngine Swift ラッパー")
     check("moko_mozc_create(" in merged, "Mozc ブリッジ: moko_mozc_create 呼び出し")
     check("moko_mozc_convert(" in merged, "Mozc ブリッジ: moko_mozc_convert 呼び出し")
-    check("moko_mozc_commit(" in merged, "Mozc ブリッジ: moko_mozc_commit 呼び出し")
+    check("moko_mozc_commit_ex(" in merged, "Mozc ブリッジ: moko_mozc_commit_ex 呼び出し（複数文節対応）")
+    check("moko_mozc_reset(" in merged, "Mozc ブリッジ: moko_mozc_reset 呼び出し")
     check("moko_mozc_free(" in merged, "Mozc ブリッジ: moko_mozc_free 呼び出し")
     check("loadFromBundle()" in merged and 'forResource: "mozc"' in raw_merged, "拡張: バンドルの mozc.data を読む")
-    for key in ("短文", "長文", "連続10", "リセット"):
-        check(key in raw_merged, f"拡張: テストキー「{key}」")
+
+    # Gate 3: 12 キーフリック UI
+    check("final class FlickKeyView" in merged, "拡張: FlickKeyView（フリックキー）")
+    for method in ("touchesBegan(", "touchesMoved(", "touchesEnded(", "touchesCancelled("):
+        check(method in merged, f"FlickKeyView: {method} によるタッチ追跡")
+    check("final class KeyGridView" in merged, "拡張: KeyGridView（グリッドレイアウト）")
+    check("enum KeyboardLayouts" in merged, "拡張: KeyboardLayouts（3 モードの配列定義）")
+    check("UISelectionFeedbackGenerator" in merged, "フリック切替の選択ハプティクス")
+    check("setMarkedText(" in merged and "unmarkText()" in merged, "拡張: marked text で変換中を本文に表示・確定")
+    check("adjustTextPosition(byCharacterOffset:" in merged, "拡張: カーソル移動キー")
+    check("struct CommitOutcome" in merged and "remainingPreedit" in merged and "hasRemaining" in merged,
+          "拡張: 複数文節の残り composing を維持")
     check("candidateStack" in merged and "tapCandidate" in merged, "拡張: 候補バー（タップで確定）")
     check("extensionWriteOK" in merged or "extensionInfo" in merged, "拡張: App Group 書き込み状態の記録")
     check("entitlementStatus" in merged, "拡張: Entitlements 一致状態の判定")
     check("フルアクセス" in raw_merged, "本体アプリ: フルアクセスの案内")
     check("ネットワーク通信" in raw_merged and "一切行いません" in raw_merged, "本体アプリ: 通信なしの明記")
+
+    # Gate 3: 12 キーのかな配列とフリック先
+    for kana in ("あ", "か", "さ", "た", "な", "は", "ま", "や", "ら", "わ"):
+        check(f'title: "{kana}"' in raw_merged, f"かな 12 キー: {kana} キー")
+    for flick in ("い", "う", "え", "お", "き", "く", "け", "こ", "を", "ん", "ー", "〜",
+                  "「", "」", "、", "。", "？", "！"):
+        check(f'"{flick}"' in raw_merged, f"フリック候補: {flick}")
+    check('title: "小゛゜"' in raw_merged and ".modifier" in merged, "修飾キー 小゛゜（小文字・濁点・半濁点）")
+    check("modifierGroups" in merged and "modifierNext" in merged, "修飾キーの巡回テーブル")
+    for variant in ("が", "ぱ", "っ", "ぁ"):
+        check(f'"{variant}"' in raw_merged, f"修飾キーの変種: {variant}")
+    check("maxCandidates: 30" in raw_merged, "候補は 30 件まで取得")
+
+    # Gate 3: モード切替（かな / ABC / 123）
+    check("enum KeyboardMode" in merged, "モード定義 KeyboardMode")
+    for mode_case in ("case kana", "case abc", "case numeric"):
+        check(mode_case in merged, f"KeyboardMode: {mode_case}")
+    check("cycleMode" in merged and ".switchMode" in merged, "モード切替コマンド")
+    for letter in "abcdefghijklmnopqrstuvwxyz":
+        check(f'"{letter}"' in raw_merged, f"ABC キー: {letter}")
+    check('title: "⇧"' in raw_merged and ".shift" in merged, "ABC シフトキー")
+    for digit in "0123456789":
+        check(f'"{digit}"' in raw_merged, f"123 数字キー: {digit}")
+    for sym in ("、", "。", "・", "ー", "〜", "！", "？", "（", "）", "「", "」",
+                "＠", "：", "／", "．", "−", "＋"):
+        check(f'"{sym}"' in raw_merged, f"123 記号キー: {sym}")
+
+    # Gate 2 のテストキー（短文/長文/連続10）は関門3で実キーボードへ置き換えた
+    for old_test_key in ("短文", "長文", "連続10"):
+        check(old_test_key not in raw_merged, f"関門2のテストキー「{old_test_key}」が残っていない")
 
     # 禁止表現（音声入力など）を含まないこと
     lower = merged.lower()
@@ -212,10 +259,19 @@ def check_mozc_bridge() -> None:
     check(cc_stripped.count("(") == cc_stripped.count(")"), "MozcBridge.cc: 丸かっこの対応")
     check('extern "C"' in h_text, "MozcBridge.h: extern C")
     for symbol in ("moko_mozc_create", "moko_mozc_destroy", "moko_mozc_free",
-                   "moko_mozc_reset", "moko_mozc_convert", "moko_mozc_commit"):
+                   "moko_mozc_reset", "moko_mozc_convert", "moko_mozc_commit",
+                   "moko_mozc_commit_ex"):
         check(symbol in h_text, f"MozcBridge.h: {symbol} 宣言")
         check(symbol in cc_text, f"MozcBridge.cc: {symbol} 定義")
-    check('"ios/ios_engine.h"' in cc_text, "MozcBridge.cc: IosEngine を使用")
+    check("out_remaining_preedit" in h_text and "out_remaining_preedit" in cc_text,
+          "MozcBridge: 複数文節の残り composing を返す")
+    check("out_remaining_candidates" in h_text and "out_remaining_candidates" in cc_text,
+          "MozcBridge: 残りの候補一覧を返す")
+    check("SubmitCandidate" in cc_text and "PreeditText(command.output())" in cc_text,
+          "MozcBridge: SubmitCandidate 後の残りプリエディットを回収")
+    check("if (remaining_preedit.empty())" in cc_text,
+          "MozcBridge: 残りが空のときだけコンテキストをリセット")
+    check("\"ios/ios_engine.h\"" in cc_text, "MozcBridge.cc: IosEngine を使用")
     check("incognito_mode" in cc_text and "NO_HISTORY" in cc_text,
           "MozcBridge.cc: 学習を保存しない設定（incognito / NO_HISTORY）")
     check("use_history_suggest" in cc_text, "MozcBridge.cc: 履歴予測を無効化")

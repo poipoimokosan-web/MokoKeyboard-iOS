@@ -23,6 +23,9 @@
 namespace {
 
 constexpr double kBytesPerMegabyte = 1048576.0;
+// Gate 3: upper bound of candidates returned for the remaining composition
+// after a partial (multi-segment) commit.
+constexpr int kRemainingMaxCandidates = 30;
 
 char *DupString(const std::string &value) {
   char *copy = static_cast<char *>(std::malloc(value.size() + 1));
@@ -102,6 +105,17 @@ std::string FormatMegabytes(long long bytes) {
   std::snprintf(buffer, sizeof(buffer), "%.1f",
                 static_cast<double>(bytes) / kBytesPerMegabyte);
   return std::string(buffer);
+}
+
+std::string JoinCandidateValues(const std::vector<std::string> &values) {
+  std::string joined;
+  for (size_t i = 0; i < values.size(); ++i) {
+    if (i > 0) {
+      joined.push_back('\n');
+    }
+    joined.append(values[i]);
+  }
+  return joined;
 }
 
 }  // namespace
@@ -356,5 +370,93 @@ extern "C" char *moko_mozc_commit(MokoMozcEngine *handle, int index,
   handle->engine->ResetContext(&command);
   handle->last_candidate_values.clear();
   handle->last_candidate_ids.clear();
+  return DupString(committed);
+}
+
+extern "C" char *moko_mozc_commit_ex(MokoMozcEngine *handle, int index,
+                                     char **out_remaining_preedit,
+                                     char **out_remaining_candidates,
+                                     int *out_remaining_candidate_count,
+                                     char **out_error) {
+  if (out_error != nullptr) {
+    *out_error = nullptr;
+  }
+  if (out_remaining_preedit != nullptr) {
+    *out_remaining_preedit = nullptr;
+  }
+  if (out_remaining_candidates != nullptr) {
+    *out_remaining_candidates = nullptr;
+  }
+  if (out_remaining_candidate_count != nullptr) {
+    *out_remaining_candidate_count = 0;
+  }
+  if (handle == nullptr || handle->engine == nullptr) {
+    SetError(out_error, "engine is not initialized");
+    return nullptr;
+  }
+  if (index < 0 ||
+      index >= static_cast<int>(handle->last_candidate_ids.size())) {
+    SetError(out_error, "candidate index out of range");
+    return nullptr;
+  }
+
+  const int32_t candidate_id = handle->last_candidate_ids[index];
+  const std::string fallback_value = handle->last_candidate_values[index];
+  mozc::commands::Command command;
+  if (!handle->engine->SubmitCandidate(candidate_id, &command)) {
+    SetError(out_error, "SubmitCandidate failed");
+    return nullptr;
+  }
+  if (command.has_output() &&
+      command.output().error_code() ==
+          mozc::commands::Output::SESSION_FAILURE) {
+    SetError(out_error, "Mozc session failure");
+    return nullptr;
+  }
+
+  std::string committed;
+  if (command.has_output() && command.output().has_result()) {
+    committed = command.output().result().value();
+  } else {
+    committed = fallback_value;
+  }
+
+  // Multi-segment readings: SubmitCandidate commits only the focused/first
+  // segment and leaves the rest of the reading composing in Mozc's context
+  // (output.preedit and output.candidates describe what remains). Keep that
+  // context alive instead of resetting it, and hand the remainder back so
+  // the keyboard can keep converting the rest of the sentence.
+  std::string remaining_preedit;
+  std::vector<std::string> remaining_values;
+  std::vector<int32_t> remaining_ids;
+  if (command.has_output()) {
+    remaining_preedit = PreeditText(command.output());
+    ExtractCandidates(command.output(), kRemainingMaxCandidates,
+                      &remaining_values, &remaining_ids);
+  }
+
+  if (remaining_preedit.empty()) {
+    // Nothing left composing: reset the context like moko_mozc_commit does.
+    handle->last_candidate_values.clear();
+    handle->last_candidate_ids.clear();
+    mozc::commands::Command reset_command;
+    handle->engine->ResetContext(&reset_command);
+  } else {
+    // The remaining candidate list becomes the last conversion for a
+    // following moko_mozc_commit_ex() call.
+    handle->last_candidate_values = remaining_values;
+    handle->last_candidate_ids = remaining_ids;
+  }
+
+  const std::string joined = JoinCandidateValues(remaining_values);
+  if (out_remaining_preedit != nullptr) {
+    *out_remaining_preedit = DupString(remaining_preedit);
+  }
+  if (out_remaining_candidates != nullptr) {
+    *out_remaining_candidates = DupString(joined);
+  }
+  if (out_remaining_candidate_count != nullptr) {
+    *out_remaining_candidate_count = static_cast<int>(remaining_values.size());
+  }
   return DupString(committed);
 }
