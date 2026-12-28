@@ -74,9 +74,14 @@ MAGIC="$(od -An -tx1 -N7 "$DATA" | tr -d ' \n')"
 [ "$MAGIC" = "ef4d4f5a430d0a" ] || fail "mozc.data のマジック番号が違う: $MAGIC"
 ok "mozc.data 同梱 OK ($DATA_SIZE bytes, magic=$MAGIC)"
 
-nm -gU "$APPEX/MokoKeyboardExtension" 2>/dev/null | grep -q "_moko_mozc_create" \
+# nm は Xcode 16 の llvm-nm で、grep -q が早期終了するとパイプが閉じて
+# "LLVM ERROR: ... Broken pipe" で失敗する（pipefail）。ファイルへ一度書いてから照合する。
+NM_OUT="$(mktemp)"
+trap 'rm -f "$NM_OUT"' EXIT
+nm -gU "$APPEX/MokoKeyboardExtension" 2>/dev/null > "$NM_OUT"
+grep -q "_moko_mozc_create" "$NM_OUT" \
   || fail "appex に moko_mozc_create シンボルがない（libMozcEngine.a 未リンク）"
-nm -gU "$APPEX/MokoKeyboardExtension" 2>/dev/null | grep -q "_moko_mozc_convert" \
+grep -q "_moko_mozc_convert" "$NM_OUT" \
   || fail "appex に moko_mozc_convert シンボルがない"
 ok "Mozc ブリッジのシンボル OK (moko_mozc_create / moko_mozc_convert)"
 
