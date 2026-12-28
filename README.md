@@ -153,7 +153,7 @@ tools/
    - `bazelisk build //ios:MozcEngine --define TARGET=ios --copt=-DMOZC_BUILD --objccopt=-DMOZC_BUILD -c opt` → `MozcEngine.xcframework.zip`
    - 拡張は `LIBRARY_SEARCH_PATHS=$(SRCROOT)/build/MozcEngine` + `OTHER_LDFLAGS=-lMozcEngine` でリンク
 4. `xcodegen generate` → `xcodebuild ... CODE_SIGNING_ALLOWED=NO build` → `tools/verify_products.sh` → 未署名 IPA と ad-hoc 署名 IPA を作成・アップロード
-   - `tools/verify_products.sh` は `moko_mozc_create` / `moko_mozc_convert` / `moko_mozc_commit_ex` のシンボルも確認
+   - `tools/verify_products.sh` は `moko_mozc_create` / `moko_mozc_input` / `moko_mozc_backspace` / `moko_mozc_commit_ex` のシンボルも確認（未使用の `moko_mozc_convert` は Release の dead-strip で消えるため対象は使用中のシンボル）
 
 ## 実機確認手順（関門3bチェックリスト・SE2 / SE3）
 

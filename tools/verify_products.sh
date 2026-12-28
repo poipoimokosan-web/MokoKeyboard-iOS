@@ -81,10 +81,12 @@ trap 'rm -f "$NM_OUT"' EXIT
 nm -gU "$APPEX/MokoKeyboardExtension" 2>/dev/null > "$NM_OUT"
 grep -q "_moko_mozc_create" "$NM_OUT" \
   || fail "appex に moko_mozc_create シンボルがない（libMozcEngine.a 未リンク）"
-grep -q "_moko_mozc_convert" "$NM_OUT" \
-  || fail "appex に moko_mozc_convert シンボルがない"
+grep -q "_moko_mozc_input" "$NM_OUT" \
+  || fail "appex に moko_mozc_input シンボルがない（関門3b: Mozc へのキー入力）"
+grep -q "_moko_mozc_backspace" "$NM_OUT" \
+  || fail "appex に moko_mozc_backspace シンボルがない（関門3b: Mozc 自身の削除）"
 grep -q "_moko_mozc_commit_ex" "$NM_OUT" \
   || fail "appex に moko_mozc_commit_ex シンボルがない（関門3: 複数文節対応）"
-ok "Mozc ブリッジのシンボル OK (moko_mozc_create / moko_mozc_convert / moko_mozc_commit_ex)"
+ok "Mozc ブリッジのシンボル OK (moko_mozc_create / moko_mozc_input / moko_mozc_backspace / moko_mozc_commit_ex)"
 
 echo "verify_products: ALL OK"
