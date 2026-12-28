@@ -169,6 +169,20 @@ bool ConvertInternal(MokoMozcEngine *handle, const char *reading_utf8,
   return true;
 }
 
+// Gate 3b: stores the output of one live-session command as the "last
+// conversion" for commit / commit_ex and fills the caller's buffers.
+void FillFromCommand(MokoMozcEngine *handle,
+                     const mozc::commands::Command &command,
+                     int max_candidates, std::string *out_preedit,
+                     std::vector<std::string> *out_values,
+                     std::vector<int32_t> *out_ids) {
+  const mozc::commands::Output &output = command.output();
+  *out_preedit = PreeditText(output);
+  ExtractCandidates(output, max_candidates, out_values, out_ids);
+  handle->last_candidate_values = *out_values;
+  handle->last_candidate_ids = *out_ids;
+}
+
 }  // namespace
 
 extern "C" MokoMozcEngine *moko_mozc_create(const char *data_path,
@@ -459,4 +473,123 @@ extern "C" char *moko_mozc_commit_ex(MokoMozcEngine *handle, int index,
     *out_remaining_candidate_count = static_cast<int>(remaining_values.size());
   }
   return DupString(committed);
+}
+
+extern "C" int moko_mozc_input(MokoMozcEngine *handle,
+                               const char *text_utf8, int max_candidates,
+                               char **out_preedit, char **out_candidates,
+                               int *out_candidate_count, char **out_error) {
+  if (out_error != nullptr) {
+    *out_error = nullptr;
+  }
+  if (out_preedit != nullptr) {
+    *out_preedit = nullptr;
+  }
+  if (out_candidates != nullptr) {
+    *out_candidates = nullptr;
+  }
+  if (out_candidate_count != nullptr) {
+    *out_candidate_count = 0;
+  }
+  if (handle == nullptr || handle->engine == nullptr) {
+    SetError(out_error, "engine is not initialized");
+    return 0;
+  }
+  if (text_utf8 == nullptr) {
+    SetError(out_error, "text is null");
+    return 0;
+  }
+
+  mozc::commands::Command command;
+  const size_t length = std::strlen(text_utf8);
+  size_t offset = 0;
+  while (offset < length) {
+    const unsigned char lead = static_cast<unsigned char>(text_utf8[offset]);
+    const size_t char_len = Utf8SequenceLength(lead);
+    if (char_len == 0 || offset + char_len > length) {
+      SetError(out_error, "invalid UTF-8 input");
+      return 0;
+    }
+    const std::string character(text_utf8 + offset, char_len);
+    offset += char_len;
+    // Sends the Unicode code point as a key event with the session's current
+    // input mode (HIRAGANA for the QWERTY_JA mobile request), like Android.
+    if (!handle->engine->SendKey(character, &command)) {
+      SetError(out_error, "SendKey failed");
+      return 0;
+    }
+    if (command.has_output() &&
+        command.output().error_code() ==
+            mozc::commands::Output::SESSION_FAILURE) {
+      SetError(out_error, "Mozc session failure");
+      return 0;
+    }
+  }
+
+  std::string preedit;
+  std::vector<std::string> values;
+  std::vector<int32_t> ids;
+  FillFromCommand(handle, command, max_candidates, &preedit, &values, &ids);
+  const std::string joined = JoinCandidateValues(values);
+  if (out_preedit != nullptr) {
+    *out_preedit = DupString(preedit);
+  }
+  if (out_candidates != nullptr) {
+    *out_candidates = DupString(joined);
+  }
+  if (out_candidate_count != nullptr) {
+    *out_candidate_count = static_cast<int>(values.size());
+  }
+  return 1;
+}
+
+extern "C" int moko_mozc_backspace(MokoMozcEngine *handle,
+                                   int max_candidates, char **out_preedit,
+                                   char **out_candidates,
+                                   int *out_candidate_count,
+                                   char **out_error) {
+  if (out_error != nullptr) {
+    *out_error = nullptr;
+  }
+  if (out_preedit != nullptr) {
+    *out_preedit = nullptr;
+  }
+  if (out_candidates != nullptr) {
+    *out_candidates = nullptr;
+  }
+  if (out_candidate_count != nullptr) {
+    *out_candidate_count = 0;
+  }
+  if (handle == nullptr || handle->engine == nullptr) {
+    SetError(out_error, "engine is not initialized");
+    return 0;
+  }
+
+  mozc::commands::Command command;
+  if (!handle->engine->SendSpecialKey(mozc::commands::KeyEvent::BACKSPACE,
+                                      &command)) {
+    SetError(out_error, "SendSpecialKey failed");
+    return 0;
+  }
+  if (command.has_output() &&
+      command.output().error_code() == mozc::commands::Output::SESSION_FAILURE) {
+    SetError(out_error, "Mozc session failure");
+    return 0;
+  }
+
+  std::string preedit;
+  std::vector<std::string> values;
+  std::vector<int32_t> ids;
+  FillFromCommand(handle, command, max_candidates, &preedit, &values, &ids);
+  const std::string joined = JoinCandidateValues(values);
+  if (out_preedit != nullptr) {
+    *out_preedit = DupString(preedit);
+  }
+  if (out_candidates != nullptr) {
+    *out_candidates = DupString(joined);
+  }
+  if (out_candidate_count != nullptr) {
+    *out_candidate_count = static_cast<int>(values.size());
+  }
+  return 1;
 }

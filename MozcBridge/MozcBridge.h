@@ -96,6 +96,44 @@ char *moko_mozc_commit_ex(
     int *out_remaining_candidate_count,
     char **out_error);
 
+/*
+ * Gate 3b: Android 版 MokoKeyboard と同じ、状態を持ったキー入力。
+ *
+ * Sends a UTF-8 key sequence (for example "k", "a", "ー", "、", "1") to the
+ * engine's live session WITHOUT resetting the conversion context, one Unicode
+ * character at a time (the QWERTY_JA mobile request maps ASCII romaji into
+ * hiragana preedit inside Mozc, exactly like Android's SendKey key codes).
+ *
+ * On success the preedit and candidates of the resulting output are stored as
+ * the "last conversion" for moko_mozc_commit / moko_mozc_commit_ex.
+ * Returns 1 on success, 0 on failure with |out_error| set.
+ * Any out pointer may be NULL when not needed.
+ */
+int moko_mozc_input(
+    MokoMozcEngine *engine,
+    const char *text_utf8,
+    int max_candidates,
+    char **out_preedit,
+    char **out_candidates,
+    int *out_candidate_count,
+    char **out_error);
+
+/*
+ * Gate 3b: Sends the BACKSPACE special key to the live session.
+ *
+ * Mozc deletes one pending romaji character or one composed kana itself
+ * (the same behaviour as Android's MozcEngine.special(BACKSPACE)).
+ * Returns 1 on success, 0 on failure with |out_error| set.
+ * Any out pointer may be NULL when not needed.
+ */
+int moko_mozc_backspace(
+    MokoMozcEngine *engine,
+    int max_candidates,
+    char **out_preedit,
+    char **out_candidates,
+    int *out_candidate_count,
+    char **out_error);
+
 #ifdef __cplusplus
 }
 #endif

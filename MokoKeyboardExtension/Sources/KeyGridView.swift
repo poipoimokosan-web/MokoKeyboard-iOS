@@ -1,8 +1,9 @@
 import UIKit
 
-/// 関門3: フリックキーをグリッド状に並べるコンテナ。
-/// かな（5 列）・ABC（10 列など）・123 のように行ごとにキーの数が違う配置を、
-/// 行ごとの幅の重みと左右の余白でそのままレイアウトする。
+/// 関門3b: キービューをグリッド状に並べるコンテナ。
+/// QWERTY（5 行）・SYMBOLS（5 行）・NUMERIC（4 行 × 5 列）のように行ごとにキーの数や
+/// 幅の重みが違う配置を、行ごとの重みでそのままレイアウトする（NUMERIC は 4 行が
+/// 同じ高さに入るので 1 行が QWERTY の 1.25 倍になる＝Android と同じ）。
 final class KeyGridView: UIView {
     struct Row {
         let keys: [FlickKeyView]

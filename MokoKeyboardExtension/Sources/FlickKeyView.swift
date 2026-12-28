@@ -1,10 +1,13 @@
 import UIKit
 
-/// 関門3: 12 キー・フリックと英数字キーを兼ねる 1 つのキー。
+/// 関門3b: Android 版 MokoKeyboard のキー 1 つ分のビュー。
 ///
-/// - touchesBegan / Moved / Ended / Cancelled でタップと 4 方向フリックを判定する
-/// - 押下中はキーの上にフローティングの方向プレビュー（文字）を表示する
+/// - タップで spec.command を実行する
+/// - NUMERIC の @ / 0 / ． の 3 キーだけはフリック（4 方向）に反応し、
+///   押下中はキーの上にフローティングのプレビューを出す
 /// - ⌫ は押しっぱなしで連続削除する
+/// - ⇧ は長押しで大文字固定（Caps Lock）
+/// - return_modes（ABC）は上側タップで英語、下側タップで日本語の QWERTY へ戻る
 final class FlickKeyView: UIView {
     let spec: KeySpec
     var onCommand: ((KeyCommand) -> Void)?
@@ -20,6 +23,8 @@ final class FlickKeyView: UIView {
     private var isToggled = false
 
     private var repeatTimer: Timer?
+    private var shiftHoldTimer: Timer?
+    private var holdFired = false
     private let selectionFeedback = UISelectionFeedbackGenerator()
 
     /// これ以上指を動かしたらフリックとみなす距離（pt）。
@@ -37,6 +42,7 @@ final class FlickKeyView: UIView {
 
     deinit {
         repeatTimer?.invalidate()
+        shiftHoldTimer?.invalidate()
     }
 
     // MARK: - View setup
@@ -101,8 +107,8 @@ final class FlickKeyView: UIView {
             return custom
         }
         switch spec.style {
-        case .flick:
-            return spec.title.count <= 1 ? 22 : 13
+        case .text:
+            return spec.title.count <= 1 ? 22 : 14
         case .control:
             return spec.title.count <= 1 ? 19 : 14
         case .accent:
@@ -159,7 +165,7 @@ final class FlickKeyView: UIView {
 
     // MARK: - State updates
 
-    /// 改行 / 確定のように、状態でタイトルが変わるキーの表示を更新する。
+    /// シフトで大文字表示に切り替えるときなど、中央のタイトルを更新する。
     func setCenterTitle(_ text: String) {
         centerLabel.text = text
     }
@@ -177,7 +183,7 @@ final class FlickKeyView: UIView {
             backgroundColor = .systemBlue
         } else {
             switch spec.style {
-            case .flick:
+            case .text:
                 backgroundColor = .systemBackground
             case .control:
                 backgroundColor = .tertiarySystemFill
@@ -198,6 +204,7 @@ final class FlickKeyView: UIView {
         guard let touch = touches.first else { return }
         touchStart = touch.location(in: self)
         currentDirection = .none
+        holdFired = false
         isPressed = true
         superview?.bringSubviewToFront(self)
         updateColors()
@@ -205,6 +212,17 @@ final class FlickKeyView: UIView {
         if case .delete = spec.command {
             startRepeatDelete()
             return
+        }
+        if case .shift = spec.command {
+            // Android と同じく 0.5 秒の長押しで大文字固定（Caps Lock）。
+            shiftHoldTimer?.invalidate()
+            let timer = Timer(timeInterval: 0.5, repeats: false) { [weak self] _ in
+                guard let self = self, self.isPressed else { return }
+                self.holdFired = true
+                self.onCommand?(.shiftLock)
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            shiftHoldTimer = timer
         }
         if spec.hasFlicks {
             selectionFeedback.prepare()
@@ -237,6 +255,8 @@ final class FlickKeyView: UIView {
         let direction = currentDirection
         let command = spec.command
         let flicked = spec.flickLabel(for: direction)
+        let releasePoint = touches.first?.location(in: self) ?? .zero
+        let didHold = holdFired
         endTouch()
 
         guard wasPressed else { return }
@@ -244,10 +264,19 @@ final class FlickKeyView: UIView {
             // touchesBegan で 1 回削除済み（連続削除はタイマー側で実行）
             return
         }
+        if didHold {
+            // 長押しで実行済み（⇧ の Caps Lock）
+            return
+        }
         if direction != .none {
             if let label = flicked {
-                onCommand?(.kana(label))
+                onCommand?(.insert(label))
             }
+            return
+        }
+        if case .returnModes = command {
+            // Android の return_modes: 上側タップ=英語、下側タップ=日本語で QWERTY へ。
+            onCommand?(releasePoint.y < bounds.height / 2 ? .returnEnglish : .returnJapanese)
             return
         }
         onCommand?(command)
@@ -260,6 +289,9 @@ final class FlickKeyView: UIView {
     private func endTouch() {
         isPressed = false
         currentDirection = .none
+        holdFired = false
+        shiftHoldTimer?.invalidate()
+        shiftHoldTimer = nil
         stopRepeatDelete()
         hidePreview()
         updateColors()

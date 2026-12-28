@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""関門2〜3のソース静的チェック（Linux / macOS どちらでも動く。標準ライブラリのみ）。
+"""関門2〜3bのソース静的チェック（Linux / macOS どちらでも動く。標準ライブラリのみ）。
 
 - XcodeGen 定義、Info.plist、Entitlements、App Group 数=1 の確認
 - Gate 2: RequestsOpenAccess=true、Mozc C ブリッジ・Swift ラッパー・変換テスト UI の確認
-- Gate 3: 12 キーフリック UI（かな配列・フリック先・小゛゜・ABC/123 モード・複数文節確定）の確認
+- Gate 3b: Android 版 MokoKeyboard（v0.9.30）と同じ QWERTY / SYMBOLS / NUMERIC 配列、
+  言語切替（あA / return_modes）、NUMERIC 3 キーのみのフリック、複数文節確定の確認
 - 公開リポジトリに入れてはいけない種類のファイル・秘密値・個人情報マーカーの確認
 - ネットワーク API・学習/ユーザー辞書・外部 IME 名が含まれないことの確認
 """
@@ -180,8 +181,8 @@ def check_swift() -> None:
     check("moko_mozc_free(" in merged, "Mozc ブリッジ: moko_mozc_free 呼び出し")
     check("loadFromBundle()" in merged and 'forResource: "mozc"' in raw_merged, "拡張: バンドルの mozc.data を読む")
 
-    # Gate 3: 12 キーフリック UI
-    check("final class FlickKeyView" in merged, "拡張: FlickKeyView（フリックキー）")
+    # Gate 3b: Android 版と同じ QWERTY 配列（QWERTY / SYMBOLS / NUMERIC）
+    check("final class FlickKeyView" in merged, "拡張: FlickKeyView（キービュー。フリックは NUMERIC の 3 キーのみ）")
     for method in ("touchesBegan(", "touchesMoved(", "touchesEnded(", "touchesCancelled("):
         check(method in merged, f"FlickKeyView: {method} によるタッチ追跡")
     check("final class KeyGridView" in merged, "拡張: KeyGridView（グリッドレイアウト）")
@@ -197,31 +198,75 @@ def check_swift() -> None:
     check("フルアクセス" in raw_merged, "本体アプリ: フルアクセスの案内")
     check("ネットワーク通信" in raw_merged and "一切行いません" in raw_merged, "本体アプリ: 通信なしの明記")
 
-    # Gate 3: 12 キーのかな配列とフリック先
-    for kana in ("あ", "か", "さ", "た", "な", "は", "ま", "や", "ら", "わ"):
-        check(f'title: "{kana}"' in raw_merged, f"かな 12 キー: {kana} キー")
-    for flick in ("い", "う", "え", "お", "き", "く", "け", "こ", "を", "ん", "ー", "〜",
-                  "「", "」", "、", "。", "？", "！"):
-        check(f'"{flick}"' in raw_merged, f"フリック候補: {flick}")
-    check('title: "小゛゜"' in raw_merged and ".modifier" in merged, "修飾キー 小゛゜（小文字・濁点・半濁点）")
-    check("modifierGroups" in merged and "modifierNext" in merged, "修飾キーの巡回テーブル")
-    for variant in ("が", "ぱ", "っ", "ぁ"):
-        check(f'"{variant}"' in raw_merged, f"修飾キーの変種: {variant}")
+    # Gate 3b: 状態を持った Mozc キー入力（Android 版と同じ経路：ローマ字→かなは Mozc が変換）
+    check("moko_mozc_input(" in merged, "Mozc ブリッジ: moko_mozc_input 呼び出し（キー入力）")
+    check("moko_mozc_backspace(" in merged, "Mozc ブリッジ: moko_mozc_backspace 呼び出し（削除は Mozc 自身）")
     check("maxCandidates: 30" in raw_merged, "候補は 30 件まで取得")
 
-    # Gate 3: モード切替（かな / ABC / 123）
+    # Gate 3b: モードは Android と同じ QWERTY / SYMBOLS / NUMERIC
     check("enum KeyboardMode" in merged, "モード定義 KeyboardMode")
-    for mode_case in ("case kana", "case abc", "case numeric"):
+    for mode_case in ("case qwerty", "case symbols", "case numeric"):
         check(mode_case in merged, f"KeyboardMode: {mode_case}")
-    check("cycleMode" in merged and ".switchMode" in merged, "モード切替コマンド")
+    check("case kana" not in merged and ".kana(" not in merged, "旧 12 キーかなモードのコマンドが残っていない")
+    check("modifierGroups" not in merged and "modifierNext" not in merged, "旧 小゛゜ 巡回テーブルが残っていない")
+    check("小゛゜" not in raw_merged, "旧 小゛゜ キーが残っていない")
+    check("toggleLanguage" in merged and "returnToQwerty" in merged and "returnModes" in merged,
+          "言語・モードの戻りコマンド（あA / return_modes）")
+    check("isJapanese" in merged, "日本語・英語の切替状態 isJapanese")
+    check("ShiftState" in merged and "shiftLock" in merged, "英語 QWERTY のシフト（1 文字・2 回タップ/長押しで固定）")
+    check(".switchMode" in merged and "advanceToNextInputMode()" in merged, "モード切替と地球儀キー")
+
+    # Gate 3b: キー配列（Android KeyboardLayout.kt v0.9.30 と同じ）
+    ext_sources = ROOT / "MokoKeyboardExtension" / "Sources"
+    layout_source = (ext_sources / "KeyLayouts.swift").read_text(encoding="utf-8")
+    qwerty_mark = layout_source.index("// MARK: - QWERTY")
+    symbols_mark = layout_source.index("// MARK: - SYMBOLS")
+    numeric_mark = layout_source.index("// MARK: - NUMERIC")
+    entry_mark = layout_source.index("// MARK: - エントリ")
+    qwerty_sec = layout_source[qwerty_mark:symbols_mark]
+    symbols_sec = layout_source[symbols_mark:numeric_mark]
+    numeric_sec = layout_source[numeric_mark:entry_mark]
+
+    # QWERTY / SYMBOLS にはフリックなし、NUMERIC の 3 キーだけ（Android と同じ）
+    for label, sec in (("QWERTY", qwerty_sec), ("SYMBOLS", symbols_sec)):
+        check(all(tok not in sec for tok in ("up:", "left:", "right:", "down:")),
+              f"{label} 配列にフリックはない（Android と同じ）")
+    for direction in ("up:", "left:", "right:", "down:"):
+        check(numeric_sec.count(direction) == 3, f"NUMERIC のフリックは 3 キーだけ ({direction})")
+    for hint in ('up: "~"', 'left: "&"', 'right: "…"', 'down: "_"',
+                 'up: "="', 'left: "+"', 'right: "%"', 'down: "/"',
+                 'up: "^"', 'left: ","', 'right: "#"', 'down: "?"'):
+        check(hint in numeric_sec, f"NUMERIC フリック: {hint}")
+    check("flickLabel" in merged and ".insert(label)" in merged, "フリック先は記号の直接挿入")
+
+    # QWERTY の文字キー・数字列・日本語/英語の差分
     for letter in "abcdefghijklmnopqrstuvwxyz":
-        check(f'"{letter}"' in raw_merged, f"ABC キー: {letter}")
-    check('title: "⇧"' in raw_merged and ".shift" in merged, "ABC シフトキー")
+        check(f'"{letter}"' in qwerty_sec, f"QWERTY 文字キー: {letter}")
     for digit in "0123456789":
-        check(f'"{digit}"' in raw_merged, f"123 数字キー: {digit}")
-    for sym in ("、", "。", "・", "ー", "〜", "！", "？", "（", "）", "「", "」",
-                "＠", "：", "／", "．", "−", "＋"):
-        check(f'"{sym}"' in raw_merged, f"123 記号キー: {sym}")
+        check(f'"{digit}"' in raw_merged, f"数字列: {digit}")
+    for key_label in ("ー", "、", "。"):
+        check(f'title: "{key_label}"' in qwerty_sec, f"日本語 QWERTY キー: {key_label}")
+    for key_label in ("あA", "⇧", "⌫", "←", "→", "␣", "↵", "123", "記号", "ABC", "🌐", "．"):
+        check(f'title: "{key_label}"' in raw_merged, f"共通キー: {key_label}")
+    check('title: "-"' in qwerty_sec and 'title: ","' in qwerty_sec and 'title: "."' in qwerty_sec,
+          "英語 QWERTY の - , . キー")
+    check('title: "ABC"' in symbols_sec and 'title: "ABC"' in numeric_sec, "SYMBOLS / NUMERIC の ABC（return_modes）")
+    check('title: "記号"' in numeric_sec and 'title: "．"' in numeric_sec, "NUMERIC の 記号 / ． キー")
+    check('command: .insert(".")' in numeric_sec, "NUMERIC の ． キーは半角 . を出力")
+
+    # SYMBOLS の記号（Android KeyboardLayout.kt の 3 行）
+    for sym in ("@", "#", "$", "%", "&", "*", "-", "+", "(", ")",
+                "!", "?", ":", ";", "'", "/", "_", "=",
+                "[", "]", "{", "}", "<", ">", "|", "~"):
+        check(f'"{sym}"' in symbols_sec, f"SYMBOLS 記号: {sym}")
+    check('"\\""' in symbols_sec, 'SYMBOLS 記号: "')
+    check('"\\\\"' in symbols_sec, "SYMBOLS 記号: バックスラッシュ")
+
+    # 旧 Gate 3 の 12 キーかな配列・ABC モードの名残がないこと
+    for old in ('title: "あ"', 'title: "か"', 'title: "さ"', 'title: "た"', 'title: "な"', 'title: "は"',
+                'title: "ま"', 'title: "や"', 'title: "ら"', 'title: "わ"',
+                'title: "ひ"', 'title: "み"', 'title: "り"', "switchMode(.abc)"):
+        check(old not in raw_merged, f"旧 Gate 3 のかな 12 キー要素が残っていない ({old})")
 
     # Gate 2 のテストキー（短文/長文/連続10）は関門3で実キーボードへ置き換えた
     for old_test_key in ("短文", "長文", "連続10"):
@@ -260,9 +305,13 @@ def check_mozc_bridge() -> None:
     check('extern "C"' in h_text, "MozcBridge.h: extern C")
     for symbol in ("moko_mozc_create", "moko_mozc_destroy", "moko_mozc_free",
                    "moko_mozc_reset", "moko_mozc_convert", "moko_mozc_commit",
-                   "moko_mozc_commit_ex"):
+                   "moko_mozc_commit_ex", "moko_mozc_input", "moko_mozc_backspace"):
         check(symbol in h_text, f"MozcBridge.h: {symbol} 宣言")
         check(symbol in cc_text, f"MozcBridge.cc: {symbol} 定義")
+    check("SendSpecialKey(mozc::commands::KeyEvent::BACKSPACE" in cc_text,
+          "MozcBridge.cc: BACKSPACE 特殊キーを Mozc へ送る")
+    check("FillFromCommand" in cc_text and "handle->last_candidate_ids = *out_ids" in cc_text,
+          "MozcBridge.cc: キー入出力を最後の変換結果として commit 系へ引き継ぐ")
     check("out_remaining_preedit" in h_text and "out_remaining_preedit" in cc_text,
           "MozcBridge: 複数文節の残り composing を返す")
     check("out_remaining_candidates" in h_text and "out_remaining_candidates" in cc_text,

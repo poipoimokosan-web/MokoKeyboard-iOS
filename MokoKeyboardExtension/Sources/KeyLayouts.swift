@@ -1,38 +1,49 @@
 import UIKit
 
-/// 関門3: キーボードのモード（かな 12 キー / ABC / 123）。
+/// 関門3b: Android 版 MokoKeyboard（v0.9.30）の KeyboardMode と同じ 3 モード。
 enum KeyboardMode: Equatable {
-    case kana
-    case abc
+    /// 日本語ローマ字 / 英語の QWERTY（Android KeyboardMode.QWERTY・既定）
+    case qwerty
+    /// 記号（Android KeyboardMode.SYMBOLS）
+    case symbols
+    /// 数字キーパッド（Android KeyboardMode.NUMERIC）
     case numeric
 }
 
-/// 1 つのキー（またはフリック先）が実行するコマンド。
+/// 1 つのキーが実行するコマンド。
 enum KeyCommand {
-    /// かな入力: composing バッファへ追加して Mozc で変換し直す
-    case kana(String)
-    /// 直接入力: テキストをそのまま挿入する（ABC / 123 モード）
+    /// QWERTY の文字キー: 日本語なら Mozc へ 1 文字入力、英語なら直接入力（Shift 反映）
+    case type(String)
+    /// 記号・数字キー: 変換中があれば確定してから文字をそのまま挿入する
     case insert(String)
     /// 1 文字削除（押しっぱなしで連続削除）
     case delete
-    /// 空白（かな入力中は先頭候補で確定＝変換）
+    /// 空白（日本語 QWERTY で変換中は先頭候補で確定、それ以外は半角スペース）
     case space
-    /// 改行（かな入力中は「確定」として素の入力を確定）
+    /// 改行（変換中はプリエディットをそのまま確定）
     case returnKey
-    /// かな → ABC → 123 → かな の巡回
-    case cycleMode
+    /// あA: 日本語と英語を切り替えて QWERTY に戻る（Android switchLanguage）
+    case toggleLanguage
+    /// QWERTY へ戻る（言語はそのまま。Android RETURN_QWERTY_KEEP_LANGUAGE）
+    case returnToQwerty
+    /// return_modes キー: 上側は英語、下側は日本語で QWERTY へ（Android returnLanguage）
+    case returnModes
+    /// return_modes の上側（英語 QWERTY へ）
+    case returnEnglish
+    /// return_modes の下側（日本語 QWERTY へ）
+    case returnJapanese
     /// 指定モードへ切り替え
     case switchMode(KeyboardMode)
     /// 次のキーボードへ（地球儀）
     case globe
-    /// カーソルを左へ（かな入力中は直前の 1 文字を取り消す）
+    /// カーソルを左へ（変換中は直前の 1 文字を取り消す）
     case cursorLeft
-    /// カーソルを右へ（かな入力中は素の入力を確定）
+    /// カーソルを右へ（変換中はプリエディットをそのまま確定）
     case cursorRight
-    /// 小゛゜: 直前の 1 文字を 小文字・濁点・半濁点 に巡回
-    case modifier
-    /// ABC のシフト
+    /// 英語 QWERTY のシフト（タップで 1 文字、2 回タップで大文字固定）
     case shift
+    /// シフト長押し: 大文字固定（Caps Lock）
+    case shiftLock
 }
 
 /// フリックの方向。
@@ -47,9 +58,9 @@ enum FlickDirection: String {
 /// キー 1 つ分の見た目と動作の定義。
 struct KeySpec {
     enum Style: Equatable {
-        /// かな・英数字の入力キー（白）
-        case flick
-        /// 記号・操作キー（薄いグレー）
+        /// 文字・数字・記号の入力キー（白）
+        case text
+        /// 操作キー（薄いグレー）
         case control
         /// 改行・確定キー（青）
         case accent
@@ -117,125 +128,167 @@ struct GridRow {
     }
 }
 
-/// 3 モード分のキー配列。
+/// Android 版 KeyboardLayout.kt（v0.9.30 通常版）と同じ 3 モードのキー配列。
 enum KeyboardLayouts {
-    /// かな 12 キー: 左列 1.0 : 中央 3 列 1.45 : 右列 1.0
-    private static let kanaColumnWeights: [CGFloat] = [1.0, 1.45, 1.45, 1.45, 1.0]
+    // MARK: - 共通
 
-    // MARK: - かな（12 キー・フリック）
+    private static let digitTitles = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
 
-    static func kanaRows() -> [GridRow] {
-        // フリックの向き: 左=い段 / 上=う段 / 右=え段 / 下=お段
-        let row1: [KeySpec] = [
-            KeySpec(title: "←", command: .cursorLeft, style: .control, titleSize: 20),
-            KeySpec(title: "あ", command: .kana("あ"), left: "い", up: "う", right: "え", down: "お", style: .flick),
-            KeySpec(title: "か", command: .kana("か"), left: "き", up: "く", right: "け", down: "こ", style: .flick),
-            KeySpec(title: "さ", command: .kana("さ"), left: "し", up: "す", right: "せ", down: "そ", style: .flick),
-            KeySpec(title: "⌫", command: .delete, style: .control, titleSize: 20)
-        ]
-        let row2: [KeySpec] = [
-            KeySpec(title: "あ→A", command: .cycleMode, style: .control, titleSize: 13),
-            KeySpec(title: "た", command: .kana("た"), left: "ち", up: "つ", right: "て", down: "と", style: .flick),
-            KeySpec(title: "な", command: .kana("な"), left: "に", up: "ぬ", right: "ね", down: "の", style: .flick),
-            KeySpec(title: "は", command: .kana("は"), left: "ひ", up: "ふ", right: "へ", down: "ほ", style: .flick),
-            KeySpec(title: "→", command: .cursorRight, style: .control, titleSize: 20)
-        ]
-        let row3: [KeySpec] = [
-            KeySpec(title: "🌐", command: .globe, style: .control, titleSize: 18),
-            KeySpec(title: "ま", command: .kana("ま"), left: "み", up: "む", right: "め", down: "も", style: .flick),
-            KeySpec(title: "や", command: .kana("や"), left: "「", up: "ゆ", right: "」", down: "よ", style: .flick),
-            KeySpec(title: "ら", command: .kana("ら"), left: "り", up: "る", right: "れ", down: "ろ", style: .flick),
-            KeySpec(title: "空白", command: .space, style: .control, titleSize: 14)
-        ]
-        let row4: [KeySpec] = [
-            KeySpec(title: "記号", command: .switchMode(.numeric), style: .control, titleSize: 14),
-            KeySpec(title: "小゛゜", command: .modifier, style: .flick, titleSize: 12),
-            KeySpec(title: "わ", command: .kana("わ"), left: "を", up: "ん", right: "ー", down: "〜", style: .flick),
-            KeySpec(title: "、", command: .kana("、"), left: "？", up: "。", right: "！", down: "・", style: .flick),
-            KeySpec(title: "改行", command: .returnKey, style: .accent, titleSize: 15)
-        ]
-        return [
-            GridRow(specs: row1, weights: kanaColumnWeights),
-            GridRow(specs: row2, weights: kanaColumnWeights),
-            GridRow(specs: row3, weights: kanaColumnWeights),
-            GridRow(specs: row4, weights: kanaColumnWeights)
-        ]
+    private static func letterSpec(_ letter: String, upper: Bool = false, size: CGFloat = 20) -> KeySpec {
+        return KeySpec(
+            title: upper ? letter.uppercased() : letter,
+            command: .type(letter),
+            style: .text,
+            titleSize: size
+        )
     }
 
-    // MARK: - ABC（コンパクト QWERTY）
-
-    static func abcRows() -> [GridRow] {
-        let row1Letters = ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"]
-        let row2Letters = ["a", "s", "d", "f", "g", "h", "j", "k", "l"]
-        let row3Letters = ["z", "x", "c", "v", "b", "n", "m"]
-
-        let row1: [KeySpec] = row1Letters.map { KeyboardLayouts.letterSpec($0) }
-        let row2: [KeySpec] = row2Letters.map { KeyboardLayouts.letterSpec($0) }
-
-        var row3: [KeySpec] = [
-            KeySpec(title: "⇧", command: .shift, style: .control, titleSize: 17)
-        ]
-        row3.append(contentsOf: row3Letters.map { KeyboardLayouts.letterSpec($0) })
-        row3.append(KeySpec(title: "⌫", command: .delete, style: .control, titleSize: 19))
-        let row3Weights: [CGFloat] = [1.3, 1, 1, 1, 1, 1, 1, 1, 1.3]
-
-        let row4: [KeySpec] = [
-            KeySpec(title: "かな", command: .switchMode(.kana), style: .control, titleSize: 13),
-            KeySpec(title: "123", command: .switchMode(.numeric), style: .control, titleSize: 15),
-            KeySpec(title: "🌐", command: .globe, style: .control, titleSize: 17),
-            KeySpec(title: "空白", command: .space, style: .control, titleSize: 14),
-            KeySpec(title: "改行", command: .returnKey, style: .accent, titleSize: 15)
-        ]
-
-        return [
-            GridRow(specs: row1),
-            GridRow(specs: row2, horizontalInset: 0.05),
-            GridRow(specs: row3, weights: row3Weights),
-            GridRow(specs: row4, weights: [1.1, 0.95, 0.85, 2.1, 1.35])
-        ]
+    private static func symbolSpec(_ symbol: String, size: CGFloat = 18) -> KeySpec {
+        return KeySpec(title: symbol, command: .insert(symbol), style: .text, titleSize: size)
     }
 
-    private static func letterSpec(_ letter: String) -> KeySpec {
-        return KeySpec(title: letter, command: .insert(letter), style: .flick, titleSize: 19)
+    private static func digitSpecs(size: CGFloat) -> [KeySpec] {
+        return digitTitles.map { KeySpec(title: $0, command: .type($0), style: .text, titleSize: size) }
     }
 
-    // MARK: - 123（数字と記号）
+    // MARK: - QWERTY（Android KeyboardMode.QWERTY）
 
-    static func numericRows() -> [GridRow] {
-        let row1Chars = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
-        let row2Chars = ["、", "。", "・", "ー", "〜", "！", "？", "（", "）", "「"]
-        let row3Chars = ["」", "＠", "：", "／", "．", "−", "＋"]
+    static func qwertyRows(japanese: Bool, upper: Bool) -> [GridRow] {
+        let row1: [KeySpec] = digitSpecs(size: 19)
 
-        let row1: [KeySpec] = row1Chars.map { KeyboardLayouts.symbolSpec($0, size: 19) }
-        let row2: [KeySpec] = row2Chars.map { KeyboardLayouts.symbolSpec($0, size: 17) }
-        let row3: [KeySpec] = row3Chars.map { KeyboardLayouts.symbolSpec($0, size: 18) }
+        let row2Letters = ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"]
+        let row2: [KeySpec] = row2Letters.map { letterSpec($0, upper: upper) }
 
-        let row4: [KeySpec] = [
-            KeySpec(title: "かな", command: .switchMode(.kana), style: .control, titleSize: 13),
-            KeySpec(title: "ABC", command: .switchMode(.abc), style: .control, titleSize: 14),
-            KeySpec(title: "⌫", command: .delete, style: .control, titleSize: 19),
-            KeySpec(title: "空白", command: .space, style: .control, titleSize: 14),
-            KeySpec(title: "改行", command: .returnKey, style: .accent, titleSize: 15)
+        let row3Letters = ["a", "s", "d", "f", "g", "h", "j", "k", "l"]
+        var row3: [KeySpec] = row3Letters.map { letterSpec($0, upper: upper) }
+        row3.append(japanese
+            ? KeySpec(title: "ー", command: .type("ー"), style: .text, titleSize: 18)
+            : KeySpec(title: "-", command: .type("-"), style: .text, titleSize: 20))
+
+        let row4Letters = ["z", "x", "c", "v", "b", "n", "m"]
+        var row4: [KeySpec] = [
+            KeySpec(title: "123", command: .switchMode(.numeric), style: .control, titleSize: 15)
         ]
+        row4.append(contentsOf: row4Letters.map { letterSpec($0, upper: upper) })
+        row4.append(KeySpec(title: "⌫", command: .delete, style: .control, titleSize: 19))
+        let row4Weights: [CGFloat] = [1.3, 1, 1, 1, 1, 1, 1, 1, 1.3]
+
+        // Android の日本語 2 番目は「貼付」（クリップボード）。iOS 未実装のため、
+        // iOS で必須の地球儀キーをここに置く。英語側は Android どおり「⇧」。
+        let secondKey: KeySpec = japanese
+            ? KeySpec(title: "🌐", command: .globe, style: .control, titleSize: 17)
+            : KeySpec(title: "⇧", command: .shift, style: .control, titleSize: 19)
+        let row5: [KeySpec] = [
+            KeySpec(title: "あA", command: .toggleLanguage, style: .control, titleSize: 15),
+            secondKey,
+            japanese
+                ? KeySpec(title: "、", command: .type("、"), style: .text, titleSize: 18)
+                : KeySpec(title: ",", command: .type(","), style: .text, titleSize: 20),
+            KeySpec(title: "␣", command: .space, style: .control, titleSize: 20),
+            japanese
+                ? KeySpec(title: "。", command: .type("。"), style: .text, titleSize: 18)
+                : KeySpec(title: ".", command: .type("."), style: .text, titleSize: 20),
+            KeySpec(title: "←", command: .cursorLeft, style: .control, titleSize: 18),
+            KeySpec(title: "→", command: .cursorRight, style: .control, titleSize: 18),
+            KeySpec(title: "↵", command: .returnKey, style: .accent, titleSize: 18)
+        ]
+        let row5Weights: [CGFloat] = [1.3, 1, 1, 1.7, 1, 1, 1, 1.3]
 
         return [
             GridRow(specs: row1),
             GridRow(specs: row2),
-            GridRow(specs: row3, horizontalInset: 0.09),
-            GridRow(specs: row4, weights: [1.05, 0.9, 1.0, 1.9, 1.25])
+            GridRow(specs: row3),
+            GridRow(specs: row4, weights: row4Weights),
+            GridRow(specs: row5, weights: row5Weights)
         ]
     }
 
-    private static func symbolSpec(_ symbol: String, size: CGFloat) -> KeySpec {
-        return KeySpec(title: symbol, command: .insert(symbol), style: .flick, titleSize: size)
+    // MARK: - SYMBOLS（Android KeyboardMode.SYMBOLS）
+
+    static func symbolsRows() -> [GridRow] {
+        let row1: [KeySpec] = digitTitles.map { symbolSpec($0, size: 19) }
+
+        let row2Symbols = ["@", "#", "$", "%", "&", "*", "-", "+", "(", ")"]
+        let row2: [KeySpec] = row2Symbols.map { symbolSpec($0) }
+
+        let row3Symbols = ["!", "?", ":", ";", "'", "\"", "/", "_", "="]
+        var row3: [KeySpec] = row3Symbols.map { symbolSpec($0) }
+        row3.append(KeySpec(title: "⌫", command: .delete, style: .control, titleSize: 19))
+
+        let row4Symbols = ["[", "]", "{", "}", "<", ">", "\\", "|", "~"]
+        var row4: [KeySpec] = row4Symbols.map { symbolSpec($0) }
+        row4.append(KeySpec(title: "↵", command: .returnKey, style: .accent, titleSize: 18))
+
+        // Android の「⋯」（ツールメニュー）は未実装のため、iOS 必須の地球儀キーを置く。
+        let row5: [KeySpec] = [
+            KeySpec(title: "ABC", command: .returnModes, style: .control, titleSize: 14),
+            KeySpec(title: "123", command: .switchMode(.numeric), style: .control, titleSize: 15),
+            symbolSpec(","),
+            KeySpec(title: "␣", command: .space, style: .control, titleSize: 20),
+            symbolSpec("."),
+            KeySpec(title: "←", command: .cursorLeft, style: .control, titleSize: 18),
+            KeySpec(title: "→", command: .cursorRight, style: .control, titleSize: 18),
+            KeySpec(title: "🌐", command: .globe, style: .control, titleSize: 17)
+        ]
+        let row5Weights: [CGFloat] = [1.3, 1, 1, 1.7, 1, 1, 1, 1.3]
+
+        return [
+            GridRow(specs: row1),
+            GridRow(specs: row2),
+            GridRow(specs: row3),
+            GridRow(specs: row4),
+            GridRow(specs: row5, weights: row5Weights)
+        ]
     }
 
-    static func rows(for mode: KeyboardMode) -> [GridRow] {
+    // MARK: - NUMERIC（Android KeyboardMode.NUMERIC）
+
+    static func numericRows() -> [GridRow] {
+        let row1: [KeySpec] = [
+            KeySpec(title: "記号", command: .switchMode(.symbols), style: .control, titleSize: 14),
+            symbolSpec("1", size: 22),
+            symbolSpec("2", size: 22),
+            symbolSpec("3", size: 22),
+            KeySpec(title: "⌫", command: .delete, style: .control, titleSize: 19)
+        ]
+        let row2: [KeySpec] = [
+            symbolSpec(":", size: 20),
+            symbolSpec("4", size: 22),
+            symbolSpec("5", size: 22),
+            symbolSpec("6", size: 22),
+            symbolSpec("-", size: 20)
+        ]
+        let row3: [KeySpec] = [
+            KeySpec(title: "ABC", command: .returnModes, style: .control, titleSize: 14),
+            symbolSpec("7", size: 22),
+            symbolSpec("8", size: 22),
+            symbolSpec("9", size: 22),
+            KeySpec(title: "␣", command: .space, style: .control, titleSize: 20)
+        ]
+        // Android と同じくフリックはこの 3 キー（@ / 0 / ．）だけ。
+        let row4: [KeySpec] = [
+            KeySpec(title: "あA", command: .returnToQwerty, style: .control, titleSize: 15),
+            KeySpec(title: "@", command: .insert("@"), left: "&", up: "~", right: "…", down: "_", style: .text, titleSize: 19),
+            KeySpec(title: "0", command: .insert("0"), left: "+", up: "=", right: "%", down: "/", style: .text, titleSize: 22),
+            KeySpec(title: "．", command: .insert("."), left: ",", up: "^", right: "#", down: "?", style: .text, titleSize: 19),
+            KeySpec(title: "↵", command: .returnKey, style: .accent, titleSize: 18)
+        ]
+        return [
+            GridRow(specs: row1),
+            GridRow(specs: row2),
+            GridRow(specs: row3),
+            GridRow(specs: row4)
+        ]
+    }
+
+    // MARK: - エントリ
+
+    static func rows(for mode: KeyboardMode, japanese: Bool, upper: Bool = false) -> [GridRow] {
         switch mode {
-        case .kana:
-            return kanaRows()
-        case .abc:
-            return abcRows()
+        case .qwerty:
+            return qwertyRows(japanese: japanese, upper: upper)
+        case .symbols:
+            return symbolsRows()
         case .numeric:
             return numericRows()
         }
