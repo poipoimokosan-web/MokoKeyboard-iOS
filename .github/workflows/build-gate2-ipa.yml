@@ -175,9 +175,11 @@ jobs:
           lipo -info "$GITHUB_WORKSPACE/build/MozcEngine/libMozcEngine.a"
           lipo -info "$GITHUB_WORKSPACE/build/MozcEngine/libMozcEngine.a" | grep -q "arm64"
           ar -t "$GITHUB_WORKSPACE/build/MozcEngine/libMozcEngine.a" | wc -l
-          nm -g "$GITHUB_WORKSPACE/build/MozcEngine/libMozcEngine.a" | grep -q "_moko_mozc_create"
-          nm -g "$GITHUB_WORKSPACE/build/MozcEngine/libMozcEngine.a" | grep -q "_moko_mozc_convert"
-          nm -g "$GITHUB_WORKSPACE/build/MozcEngine/libMozcEngine.a" | grep -q "_moko_mozc_commit"
+          NM_OUT="$GITHUB_WORKSPACE/build/MozcEngine/nm-symbols.txt"
+          nm -g "$GITHUB_WORKSPACE/build/MozcEngine/libMozcEngine.a" > "$NM_OUT"
+          grep -q "_moko_mozc_create" "$NM_OUT"
+          grep -q "_moko_mozc_convert" "$NM_OUT"
+          grep -q "_moko_mozc_commit" "$NM_OUT"
           echo "OK: libMozcEngine.a contains moko_mozc_create / moko_mozc_convert / moko_mozc_commit"
 
       # --- 6. Xcode プロジェクト生成 & 未署名ビルド ---
