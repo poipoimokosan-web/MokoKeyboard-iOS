@@ -10,6 +10,9 @@
 4. <mozc>/src/WORKSPACE.bazel の zip_code_ken_all / zip_code_jigyosyo の取得先を、
    上流 Mozc と同じ固定コミットの GitHub ミラー（sha256 付き）に差し替え
    （旧 www.post.japanpost.jp の URL は 404、新 TLS チェーンも Bazel 6.5.0 の JDK 11.0.10 が信頼しない）
+5. protobuf の依存ルールが取る zlib 1.2.13 の cc_library に -fno-define-target-os-macros を追加
+   （Xcode 16.3+ の Apple Clang 17 は TARGET_OS_MAC を組み込みマクロとして常に定義するため、
+   zutil.h の古い macOS 分岐が fdopen を NULL にマクロ定義して SDK の _stdio.h と衝突する）
 
 何度実行しても同じ結果になる（べき等）。
 """
@@ -77,6 +80,24 @@ http_archive(
 )
 '''
 
+# protobuf の third_party/zlib.BUILD（zlib 1.2.13 の cc_library、Mozc ddd9730 + protobuf 2023 時点の完全一致テキスト）
+ZLIB_COPTS_OLD = '''        "//conditions:default": [
+            "-Wno-deprecated-non-prototype",
+            "-Wno-unused-variable",
+            "-Wno-implicit-function-declaration",
+        ],
+'''
+ZLIB_COPTS_NEW = '''        "//conditions:default": [
+            "-Wno-deprecated-non-prototype",
+            "-Wno-unused-variable",
+            "-Wno-implicit-function-declaration",
+            # Moko iOS patch: Apple Clang 17 (Xcode 16.3+) defines TARGET_OS_MAC as a built-in
+            # macro, which triggers zlib 1.2.13's legacy `#define fdopen(fd,mode) NULL` and
+            # breaks the macOS/iOS SDK's _stdio.h. Apple's documented escape hatch:
+            "-fno-define-target-os-macros",
+        ],
+'''
+
 
 def bridge_rules_text() -> str:
     text = (BRIDGE_DIR / "BUILD.bazel.append").read_text(encoding="utf-8")
@@ -140,6 +161,18 @@ def main() -> int:
         print("WORKSPACE.bazel zip_code patch already applied")
     else:
         print("NG: expected zip_code http_archive block not found in WORKSPACE.bazel", file=sys.stderr)
+        return 1
+
+    # 5) protobuf の zlib.BUILD に -fno-define-target-os-macros を追加（Xcode 16.3+ の zlib 1.2.13 衝突回避）
+    zlib_build = src / "third_party" / "protobuf" / "third_party" / "zlib.BUILD"
+    ztext = zlib_build.read_text(encoding="utf-8")
+    if ZLIB_COPTS_OLD in ztext:
+        zlib_build.write_text(ztext.replace(ZLIB_COPTS_OLD, ZLIB_COPTS_NEW, 1), encoding="utf-8")
+        print("patched protobuf third_party/zlib.BUILD copts (-fno-define-target-os-macros)")
+    elif ZLIB_COPTS_NEW in ztext:
+        print("protobuf third_party/zlib.BUILD patch already applied")
+    else:
+        print("NG: expected zlib copts block not found in third_party/protobuf/third_party/zlib.BUILD", file=sys.stderr)
         return 1
 
     print("prepare_mozc_ios: OK")
