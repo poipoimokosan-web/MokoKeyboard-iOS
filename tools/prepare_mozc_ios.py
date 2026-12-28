@@ -13,6 +13,8 @@
 5. protobuf の依存ルールが取る zlib 1.2.13 の cc_library に -fno-define-target-os-macros を追加
    （Xcode 16.3+ の Apple Clang 17 は TARGET_OS_MAC を組み込みマクロとして常に定義するため、
    zutil.h の古い macOS 分岐が fdopen を NULL にマクロ定義して SDK の _stdio.h と衝突する）
+6. <mozc>/src/base/BUILD.bazel の mozc_version_txt の mozc_select に ios = ["--target_platform=iOS"] を追加
+   （TARGET=ios では ios 分岐が無く default の空 --target_platform= に落ち、mozc_version.py の assert で失敗する）
 
 何度実行しても同じ結果になる（べき等）。
 """
@@ -98,6 +100,31 @@ ZLIB_COPTS_NEW = '''        "//conditions:default": [
         ],
 '''
 
+# src/base/BUILD.bazel の mozc_version_txt（Mozc ddd9730 時点の完全一致テキスト）
+VERSION_ARGS_OLD = '''    args =
+        mozc_select(
+            android = ["--target_platform=Android"],
+            chromiumos = ["--target_platform=ChromeOS"],
+            default = ["--target_platform="],
+            linux = ["--target_platform=Linux"],
+            macos = ["--target_platform=Mac"],
+            wasm = ["--target_platform=Wasm"],
+            windows = ["--target_platform=Windows"],
+        ),
+'''
+VERSION_ARGS_NEW = '''    args =
+        mozc_select(
+            android = ["--target_platform=Android"],
+            chromiumos = ["--target_platform=ChromeOS"],
+            default = ["--target_platform="],
+            ios = ["--target_platform=iOS"],
+            linux = ["--target_platform=Linux"],
+            macos = ["--target_platform=Mac"],
+            wasm = ["--target_platform=Wasm"],
+            windows = ["--target_platform=Windows"],
+        ),
+'''
+
 
 def bridge_rules_text() -> str:
     text = (BRIDGE_DIR / "BUILD.bazel.append").read_text(encoding="utf-8")
@@ -173,6 +200,17 @@ def main() -> int:
         print("protobuf third_party/zlib.BUILD patch already applied")
     else:
         print("NG: expected zlib copts block not found in third_party/protobuf/third_party/zlib.BUILD", file=sys.stderr)
+        return 1
+
+    # 6) base/BUILD.bazel の mozc_version_txt に ios 分岐を追加（TARGET=ios で --target_platform が空になるのを防ぐ）
+    btext = base_build.read_text(encoding="utf-8")
+    if VERSION_ARGS_OLD in btext:
+        base_build.write_text(btext.replace(VERSION_ARGS_OLD, VERSION_ARGS_NEW, 1), encoding="utf-8")
+        print("patched base/BUILD.bazel mozc_version_txt ios args (--target_platform=iOS)")
+    elif VERSION_ARGS_NEW in btext:
+        print("base/BUILD.bazel mozc_version_txt ios patch already applied")
+    else:
+        print("NG: expected mozc_version_txt mozc_select block not found in base/BUILD.bazel", file=sys.stderr)
         return 1
 
     print("prepare_mozc_ios: OK")
