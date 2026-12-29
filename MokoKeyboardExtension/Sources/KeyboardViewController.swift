@@ -1,6 +1,6 @@
 import UIKit
 
-/// 関門3b: Android 版 MokoKeyboard（v0.9.30）と同じ配列・操作の日本語キーボード（Mozc 変換）。
+/// 関門3b + v0.4: Android 版 MokoKeyboard（v0.9.30）と同じ配列・操作の日本語キーボード（Mozc 変換）。
 ///
 /// - 既定は日本語 QWERTY（ローマ字入力）。モードは QWERTY / SYMBOLS / NUMERIC の 3 つ。
 /// - 日本語 QWERTY の文字キーは Mozc へ 1 文字ずつ渡し、Mozc のプリエディット（かな・未確定ローマ字）と
@@ -8,10 +8,17 @@ import UIKit
 /// - フリックは NUMERIC の @ / 0 / ． の 3 キーだけ（Android と同じ）。
 /// - 複数文節の候補は先頭文節だけを確定し、残りは composing のまま続ける（moko_mozc_commit_ex）。
 /// - 最上部に phys_footprint の 1 行（現在 / ピーク）を出し、App Group へ記録する。
+/// - v0.4: 見た目は Android の SAKURA テーマ（淡いパステルピンクのグラデーション・ミルキーホワイトのキー・
+///   ローズピンクのコード描画アイコン）。応答は候補チップの再利用・候補描画の差分更新・
+///   メモリ計測のバックグラウンド化と書き込み間引きで速くしている。
 final class KeyboardViewController: UIInputViewController {
     // MARK: - Constants
 
     private static let maxComposingLength = 120
+    /// 1 打鍵ごとに Mozc から受け取る候補の上限（候補バーの表示と文字列確保を軽くする）。
+    private static let candidateLimit: Int32 = 16
+    /// App Group へのメモリ記録の書き込み間隔（秒）。画面表示は 2 秒ごとに更新しつつ、書き込みは間引く。
+    private static let memoryPersistInterval: TimeInterval = 10.0
 
     /// 英語 QWERTY のシフト状態（Android ShiftState と同じ規則）。
     /// タップで 1 文字シフト、シフト中に 0.32 秒以内の 2 回タップまたは 0.5 秒の長押しで大文字固定。
@@ -74,6 +81,8 @@ final class KeyboardViewController: UIInputViewController {
     private let mozc = MozcEngine()
     private var agResolution: AppGroup.Resolution = AppGroup.resolve()
     private var refreshTimer: Timer?
+    private let memoryQueue = DispatchQueue(label: "jp.moko.keyboard.ios.memory", qos: .utility)
+    private var memoryRefreshInFlight = false
 
     private var inputMode: KeyboardMode = .qwerty
     private var isJapanese: Bool = true
@@ -81,13 +90,19 @@ final class KeyboardViewController: UIInputViewController {
     private var candidates: [String] = []
     private var shiftState = ShiftState()
     private var hasMarkedTextInDocument = false
+    private var markedTextCache: String = ""
+    private var renderedCandidates: [String] = []
+    private var renderedPreedit: String = ""
 
     // MARK: - Views
 
+    private let backgroundGradient = CAGradientLayer()
     private let memoryLabel = UILabel()
+    private let candidateBar = UIView()
     private let preeditLabel = UILabel()
     private let candidateScroll = UIScrollView()
     private let candidateStack = UIStackView()
+    private var candidateButtons: [UIButton] = []
     private let keyGridView = KeyGridView()
     private var keyViews: [FlickKeyView] = []
 
@@ -95,6 +110,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        overrideUserInterfaceStyle = .light
         configureLayout()
         rebuildKeyboard()
         agResolution = AppGroup.resolve()
@@ -112,8 +128,18 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         stopRefreshTimer()
+        // 消える前に最新値を 1 回だけ確実に書き込む。
+        refreshMemory(isLaunch: false, forcePersist: true)
         commitCompositionAsIs()
         mozc.reset()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        backgroundGradient.frame = view.bounds
+        CATransaction.commit()
     }
 
     deinit {
@@ -123,42 +149,65 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: - Layout
 
     private func configureLayout() {
-        view.backgroundColor = .secondarySystemBackground
+        view.backgroundColor = MokoTheme.backgroundTop
+        backgroundGradient.colors = [
+            MokoTheme.backgroundTop.cgColor,
+            MokoTheme.backgroundMid.cgColor,
+            MokoTheme.backgroundBottom.cgColor
+        ]
+        backgroundGradient.locations = [0.0, 0.45, 1.0]
+        backgroundGradient.startPoint = CGPoint(x: 0.2, y: 0.0)
+        backgroundGradient.endPoint = CGPoint(x: 0.8, y: 1.0)
+        view.layer.insertSublayer(backgroundGradient, at: 0)
 
         memoryLabel.translatesAutoresizingMaskIntoConstraints = false
-        memoryLabel.font = .monospacedDigitSystemFont(ofSize: 9, weight: .regular)
-        memoryLabel.textColor = .tertiaryLabel
+        memoryLabel.font = .monospacedDigitSystemFont(ofSize: 8.5, weight: .medium)
+        memoryLabel.textColor = MokoTheme.memoryText
         memoryLabel.textAlignment = .center
         memoryLabel.numberOfLines = 1
         memoryLabel.adjustsFontSizeToFitWidth = true
-        memoryLabel.minimumScaleFactor = 0.6
+        memoryLabel.minimumScaleFactor = 0.7
         memoryLabel.text = "メモリ計測中…"
 
+        candidateBar.translatesAutoresizingMaskIntoConstraints = false
+        candidateBar.backgroundColor = MokoTheme.candidateBarBackground
+        candidateBar.layer.cornerRadius = 12
+        candidateBar.layer.cornerCurve = .continuous
+        candidateBar.layer.borderWidth = 0.8
+        candidateBar.layer.borderColor = MokoTheme.candidateBarBorder.cgColor
+        candidateBar.clipsToBounds = true
+
         preeditLabel.translatesAutoresizingMaskIntoConstraints = false
-        preeditLabel.font = .systemFont(ofSize: 12, weight: .medium)
-        preeditLabel.textColor = .label
-        preeditLabel.textAlignment = .center
+        preeditLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        preeditLabel.textColor = MokoTheme.ink
+        preeditLabel.textAlignment = .left
         preeditLabel.numberOfLines = 1
         preeditLabel.adjustsFontSizeToFitWidth = true
-        preeditLabel.minimumScaleFactor = 0.7
+        preeditLabel.minimumScaleFactor = 0.6
         preeditLabel.text = ""
+        preeditLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        preeditLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
 
         candidateScroll.translatesAutoresizingMaskIntoConstraints = false
         candidateScroll.showsHorizontalScrollIndicator = false
-        candidateScroll.alwaysBounceHorizontal = true
+        candidateScroll.alwaysBounceHorizontal = false
+        candidateScroll.delaysContentTouches = false
+        candidateScroll.canCancelContentTouches = true
+        candidateScroll.isDirectionalLockEnabled = true
 
         candidateStack.translatesAutoresizingMaskIntoConstraints = false
         candidateStack.axis = .horizontal
         candidateStack.alignment = .fill
-        candidateStack.spacing = 4
+        candidateStack.spacing = 5
         candidateScroll.addSubview(candidateStack)
 
         keyGridView.translatesAutoresizingMaskIntoConstraints = false
         keyGridView.backgroundColor = .clear
 
         view.addSubview(memoryLabel)
-        view.addSubview(preeditLabel)
-        view.addSubview(candidateScroll)
+        view.addSubview(candidateBar)
+        candidateBar.addSubview(preeditLabel)
+        candidateBar.addSubview(candidateScroll)
         view.addSubview(keyGridView)
 
         // 数字列を含む 5 行 + 候補バーが収まる高さ（SE2 実機で確認する目安）。
@@ -166,19 +215,30 @@ final class KeyboardViewController: UIInputViewController {
         heightConstraint.priority = .defaultHigh
         heightConstraint.isActive = true
 
+        let preeditMaxWidth = preeditLabel.widthAnchor.constraint(
+            lessThanOrEqualTo: candidateBar.widthAnchor,
+            multiplier: 0.42
+        )
+
         NSLayoutConstraint.activate([
-            memoryLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 2),
+            memoryLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 1),
             memoryLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
             memoryLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
+            memoryLabel.heightAnchor.constraint(equalToConstant: 11),
 
-            preeditLabel.topAnchor.constraint(equalTo: memoryLabel.bottomAnchor, constant: 1),
-            preeditLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
-            preeditLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
+            candidateBar.topAnchor.constraint(equalTo: memoryLabel.bottomAnchor, constant: 1),
+            candidateBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 5),
+            candidateBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -5),
+            candidateBar.heightAnchor.constraint(equalToConstant: 34),
 
-            candidateScroll.topAnchor.constraint(equalTo: preeditLabel.bottomAnchor, constant: 2),
-            candidateScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
-            candidateScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
-            candidateScroll.heightAnchor.constraint(equalToConstant: 30),
+            preeditLabel.leadingAnchor.constraint(equalTo: candidateBar.leadingAnchor, constant: 10),
+            preeditLabel.centerYAnchor.constraint(equalTo: candidateBar.centerYAnchor),
+            preeditMaxWidth,
+
+            candidateScroll.leadingAnchor.constraint(equalTo: preeditLabel.trailingAnchor, constant: 4),
+            candidateScroll.trailingAnchor.constraint(equalTo: candidateBar.trailingAnchor, constant: -6),
+            candidateScroll.topAnchor.constraint(equalTo: candidateBar.topAnchor, constant: 3),
+            candidateScroll.bottomAnchor.constraint(equalTo: candidateBar.bottomAnchor, constant: -3),
 
             candidateStack.topAnchor.constraint(equalTo: candidateScroll.contentLayoutGuide.topAnchor),
             candidateStack.bottomAnchor.constraint(equalTo: candidateScroll.contentLayoutGuide.bottomAnchor),
@@ -186,10 +246,10 @@ final class KeyboardViewController: UIInputViewController {
             candidateStack.trailingAnchor.constraint(equalTo: candidateScroll.contentLayoutGuide.trailingAnchor),
             candidateStack.heightAnchor.constraint(equalTo: candidateScroll.frameLayoutGuide.heightAnchor),
 
-            keyGridView.topAnchor.constraint(equalTo: candidateScroll.bottomAnchor, constant: 3),
-            keyGridView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 3),
-            keyGridView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -3),
-            keyGridView.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -3)
+            keyGridView.topAnchor.constraint(equalTo: candidateBar.bottomAnchor, constant: 3),
+            keyGridView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
+            keyGridView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
+            keyGridView.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -4)
         ])
     }
 
@@ -220,34 +280,55 @@ final class KeyboardViewController: UIInputViewController {
 
     // MARK: - Memory strip
 
-    private func refreshMemory(isLaunch: Bool) {
-        let snapshot = MemoryProbe.current()
-        guard let bytes = snapshot.primaryBytes else {
-            memoryLabel.text = "メモリ計測不可"
+    /// メモリ計測（task_info）と App Group への書き込みはバックグラウンドの直列キューで行う。
+    /// メインスレッド（キー入力）を詰まらせないよう、画面のラベル更新だけを main に戻す。
+    private func refreshMemory(isLaunch: Bool, forcePersist: Bool = false) {
+        if memoryRefreshInFlight && !forcePersist {
             return
         }
-        let info = FootprintLogStore.ExtensionInfo(
-            groupIdentifier: agResolution.identifier,
-            entitledGroups: agResolution.entitledGroups,
-            mozcStatus: mozc.statusText
-        )
-        let sample = FootprintLogStore.recordSample(
-            bytes: bytes,
-            isLaunch: isLaunch,
-            source: snapshot.source,
-            extensionInfo: info
-        )
-        let megabyte = 1_048_576.0
-        let peakBytes = sample.log.peakBytes ?? bytes
-        var text = String(
-            format: "現在 %.1fMB / ピーク %.1fMB",
-            Double(bytes) / megabyte,
-            Double(peakBytes) / megabyte
-        )
-        if !mozc.isReady {
-            text += " / Mozc NG"
+        memoryRefreshInFlight = true
+        let resolution = agResolution
+        let mozcStatus = mozc.statusText
+        let mozcReady = mozc.isReady
+        let persistInterval: TimeInterval = (isLaunch || forcePersist) ? 0 : Self.memoryPersistInterval
+        memoryQueue.async { [weak self] in
+            let snapshot = MemoryProbe.current()
+            let labelText: String
+            if let bytes = snapshot.primaryBytes {
+                let info = FootprintLogStore.ExtensionInfo(
+                    groupIdentifier: resolution.identifier,
+                    entitledGroups: resolution.entitledGroups,
+                    mozcStatus: mozcStatus
+                )
+                let sample = FootprintLogStore.recordSample(
+                    bytes: bytes,
+                    isLaunch: isLaunch,
+                    source: snapshot.source,
+                    extensionInfo: info,
+                    minPersistInterval: persistInterval
+                )
+                let megabyte = 1_048_576.0
+                let peakBytes = sample.log.peakBytes ?? bytes
+                var text = String(
+                    format: "現在 %.1fMB / ピーク %.1fMB",
+                    Double(bytes) / megabyte,
+                    Double(peakBytes) / megabyte
+                )
+                if !mozcReady {
+                    text += " / Mozc NG"
+                }
+                labelText = text
+            } else {
+                labelText = "メモリ計測不可"
+            }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if self.memoryLabel.text != labelText {
+                    self.memoryLabel.text = labelText
+                }
+                self.memoryRefreshInFlight = false
+            }
         }
-        memoryLabel.text = text
     }
 
     private func startRefreshTimer() {
@@ -266,25 +347,65 @@ final class KeyboardViewController: UIInputViewController {
 
     // MARK: - Candidate bar
 
-    private func renderCandidates() {
-        for arranged in candidateStack.arrangedSubviews {
-            candidateStack.removeArrangedSubview(arranged)
-            arranged.removeFromSuperview()
-        }
-        for (index, text) in candidates.enumerated() where !text.isEmpty {
+    /// 候補チップのボタンは使い回す（毎打鍵で全 subview を作り直さない）。
+    private func candidateButton(at index: Int) -> UIButton {
+        while candidateButtons.count <= index {
             let button = UIButton(type: .system)
             button.translatesAutoresizingMaskIntoConstraints = false
-            button.setTitle(text, for: .normal)
-            button.titleLabel?.font = .systemFont(ofSize: 15, weight: .regular)
-            button.setTitleColor(.label, for: .normal)
-            button.backgroundColor = .secondarySystemFill
-            button.layer.cornerRadius = 6
-            button.contentEdgeInsets = UIEdgeInsets(top: 2, left: 10, bottom: 2, right: 10)
-            button.tag = index
+            button.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
+            button.setTitleColor(MokoTheme.ink, for: .normal)
+            button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 11, bottom: 0, right: 11)
+            button.layer.cornerRadius = 8
+            button.layer.cornerCurve = .continuous
+            button.layer.borderWidth = 0.9
+            button.setContentHuggingPriority(.required, for: .horizontal)
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
             button.addTarget(self, action: #selector(tapCandidate(_:)), for: .touchUpInside)
+            candidateButtons.append(button)
             candidateStack.addArrangedSubview(button)
         }
-        candidateScroll.setContentOffset(.zero, animated: false)
+        return candidateButtons[index]
+    }
+
+    private func styleCandidate(_ button: UIButton, text: String, highlighted: Bool) {
+        button.setTitle(text, for: .normal)
+        button.titleLabel?.font = .systemFont(ofSize: 15, weight: highlighted ? .bold : .medium)
+        button.setTitleColor(MokoTheme.ink, for: .normal)
+        button.backgroundColor = highlighted ? MokoTheme.chipFirstFace : MokoTheme.chipFace
+        button.layer.borderColor = (highlighted ? MokoTheme.chipFirstBorder : MokoTheme.chipBorder).cgColor
+    }
+
+    private func renderCandidates() {
+        if candidates == renderedCandidates && composingText == renderedPreedit {
+            return
+        }
+        renderedCandidates = candidates
+        renderedPreedit = composingText
+        if preeditLabel.text != composingText {
+            preeditLabel.text = composingText
+        }
+        UIView.performWithoutAnimation {
+            var poolIndex = 0
+            for (index, text) in candidates.enumerated() where !text.isEmpty {
+                let button = candidateButton(at: poolIndex)
+                styleCandidate(button, text: text, highlighted: index == 0)
+                button.tag = index
+                if button.isHidden {
+                    button.isHidden = false
+                }
+                poolIndex += 1
+            }
+            while poolIndex < candidateButtons.count {
+                let button = candidateButtons[poolIndex]
+                if !button.isHidden {
+                    button.isHidden = true
+                }
+                poolIndex += 1
+            }
+        }
+        if candidateScroll.contentOffset.x != 0 {
+            candidateScroll.setContentOffset(.zero, animated: false)
+        }
     }
 
     @objc private func tapCandidate(_ sender: UIButton) {
@@ -294,15 +415,20 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: - Marked text / composing buffer
 
     private func setMarkedInDocument(_ text: String) {
+        if hasMarkedTextInDocument && markedTextCache == text {
+            return
+        }
         let length = (text as NSString).length
         textDocumentProxy.setMarkedText(text, selectedRange: NSRange(location: length, length: 0))
         hasMarkedTextInDocument = true
+        markedTextCache = text
     }
 
     private func clearMarkedInDocument() {
         guard hasMarkedTextInDocument else { return }
         textDocumentProxy.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
         hasMarkedTextInDocument = false
+        markedTextCache = ""
     }
 
     /// marked（下線付き）の入力を確定テキストへ置き換える。
@@ -313,6 +439,7 @@ final class KeyboardViewController: UIInputViewController {
             textDocumentProxy.setMarkedText(text, selectedRange: NSRange(location: length, length: 0))
             textDocumentProxy.unmarkText()
             hasMarkedTextInDocument = false
+            markedTextCache = ""
         } else {
             textDocumentProxy.insertText(text)
         }
@@ -321,21 +448,29 @@ final class KeyboardViewController: UIInputViewController {
     private func resetComposingState() {
         composingText = ""
         candidates = []
-        preeditLabel.text = ""
         renderCandidates()
+    }
+
+    private func hideCandidateButtons() {
+        for button in candidateButtons where !button.isHidden {
+            button.isHidden = true
+        }
     }
 
     /// Mozc の出力（プリエディット＝かな＋未確定ローマ字、候補）を marked text と候補バーへ反映する。
     private func applyEngineOutput(_ result: MozcEngine.ConversionResult?, error: String?) {
         guard let result = result else {
+            composingText = ""
             candidates = []
-            let message = error ?? "不明"
-            preeditLabel.text = "変換エラー: " + message
+            renderedCandidates = []
+            renderedPreedit = "\u{0}"
+            preeditLabel.text = "変換エラー: " + (error ?? "不明")
+            clearMarkedInDocument()
+            hideCandidateButtons()
             return
         }
         composingText = result.preedit
         candidates = result.candidates
-        preeditLabel.text = composingText
         if composingText.isEmpty {
             clearMarkedInDocument()
             resetComposingState()
@@ -348,14 +483,14 @@ final class KeyboardViewController: UIInputViewController {
     /// 日本語 QWERTY の文字キー 1 つを Mozc へ送る（ローマ字→ひらがなは Mozc 自身が変換する）。
     private func appendReading(_ text: String) {
         guard composingText.count < Self.maxComposingLength else { return }
-        let (result, error) = mozc.input(text, maxCandidates: 30)
+        let (result, error) = mozc.input(text, maxCandidates: Self.candidateLimit)
         applyEngineOutput(result, error: error)
     }
 
     /// 変換中の最後の 1 文字を Mozc 自身に削除させる（未確定ローマ字は 1 文字、かなは 1 文字）。
     private func deleteComposingCharacter() {
         guard !composingText.isEmpty else { return }
-        let (result, error) = mozc.backspace(maxCandidates: 30)
+        let (result, error) = mozc.backspace(maxCandidates: Self.candidateLimit)
         applyEngineOutput(result, error: error)
     }
 
@@ -501,7 +636,6 @@ final class KeyboardViewController: UIInputViewController {
             composingText = outcome.remainingPreedit
             candidates = outcome.remainingCandidates
             setMarkedInDocument(composingText)
-            preeditLabel.text = composingText
             renderCandidates()
         } else {
             resetComposingState()
@@ -540,6 +674,9 @@ final class KeyboardViewController: UIInputViewController {
     private func updateShiftAppearance() {
         let upper = shiftState.shifted && !isJapanese
         for key in keyViews {
+            if key.spec.title == "あA" {
+                key.setLanguageIndicator(japanese: isJapanese)
+            }
             switch key.spec.command {
             case .shift:
                 key.setToggled(shiftState.shifted)

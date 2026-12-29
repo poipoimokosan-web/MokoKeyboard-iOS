@@ -1,8 +1,18 @@
-# MokoKeyboard iOS 試作・関門3b（Android 版と同じ QWERTY 配列）
+# MokoKeyboard iOS 試作・関門3b + v0.4（Android 版と同じ QWERTY 配列・さくらテーマ）
 
 MokoKeyboard の iPhone 版・最小試作のうち、**関門3b（Android 版 MokoKeyboard v0.9.30 と同じ配列・操作）** を実装したリポジトリです。
 関門2でリンクした Mozc（`libMozcEngine.a` + `mozc.data`）を使い、Android 版と同じ **QWERTY / SYMBOLS / NUMERIC の 3 モード** の日本語キーボードにしています。
 自分用の試作で、対象は iPhone SE2 / SE3（iOS 16.0 以上、iPhone 向け縦画面のみ）。
+
+## v0.4: テンポ改善（爆速化）と見た目磨き
+
+- **入力の即時化**: 通常の文字・機能キーは `touchesBegan`（指が触れた瞬間）で実行。フリックの 3 キー（NUMERIC の `@` `0` `．`）だけは離した瞬間。
+- **候補バーの軽量化**: 候補チップのボタンを使い回し（毎打鍵で作り直さない）、候補・プリエディットが変わったときだけ描画。候補の取得は 16 件まで。`delaysContentTouches = false` で候補タップの遅延なし。
+- **メモリ計測のオフメイン化**: `task_info` と App Group への記録はバックグラウンドの直列キュー。画面の 2 秒更新はそのままに、App Group への実書き込みは 10 秒ごと（起動直後・終了時は即時）に間引く。
+- **見た目（Android SAKURA テーマ）**: 淡いパステルピンクのグラデーション背景、ミルキーホワイトの角丸キー＋ローズピンクの枠線とリップ、深みのあるプラム色の文字、コード描画のピンクアイコン（⌫ ← → ↵ ␣ 🌐 ⇧）、`あA` の 2 色表示。外部画像・外部フォント・SF Symbols は使わない。
+- **押し心地**: 押し下げは即座に淡いローズピンクへ沈み、`UIImpactFeedbackGenerator`（light）で軽く触覚を返す。
+- **候補バー**: 半透明のミルキーピンク帯に丸みのある候補チップ（先頭候補はピンク強調）。最上部のメモリ表示は 8.5pt の淡い 1 行。
+
 
 > このリポジトリは当面 **公開（public）** で運用します（GitHub Actions の macOS ランナーを無料枠で回すため）。
 > 個人データ・辞書データ・学習データ・秘密値は一切コミットしていません。
@@ -191,5 +201,5 @@ tools/
 - 学習・履歴は保存しない（`incognito_mode=true` / `NO_HISTORY` / 履歴予想オフ）。ユーザー辞書・外部 IME の資産なし。
 - 拡張は `RequestsOpenAccess = true`（App Group 経由の計測ログ共有のため）、`PrimaryLanguage = ja-JP`。
 - 両ターゲットの Entitlements は App Group **1 つだけ**（`group.jp.moko.keyboard.ios`）。
-- 最上部の 1 行メモリ表示（現在 / ピーク）と、2 秒ごとの App Group 記録。
+- 最上部の 1 行メモリ表示（現在 / ピーク）と、App Group への記録（2 秒ごとに計測・画面更新、書き込みは間引き）。
 - 複数文節の途中確定（`moko_mozc_commit_ex`）と marked text・候補バー。

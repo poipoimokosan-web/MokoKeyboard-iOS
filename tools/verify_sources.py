@@ -201,7 +201,25 @@ def check_swift() -> None:
     # Gate 3b: 状態を持った Mozc キー入力（Android 版と同じ経路：ローマ字→かなは Mozc が変換）
     check("moko_mozc_input(" in merged, "Mozc ブリッジ: moko_mozc_input 呼び出し（キー入力）")
     check("moko_mozc_backspace(" in merged, "Mozc ブリッジ: moko_mozc_backspace 呼び出し（削除は Mozc 自身）")
-    check("maxCandidates: 30" in raw_merged, "候補は 30 件まで取得")
+    check("candidateLimit: Int32 = 16" in raw_merged, "候補は 16 件まで取得（v0.4 適正化）")
+
+    # v0.4: テンポ改善（爆速化）＋ Android SAKURA テーマに寄せた見た目
+    check("enum MokoTheme" in merged, "v0.4: MokoTheme（固定のさくらピンク配色）")
+    for hex in ("0x662C42", "0xFCEBF1", "0xF5D2E0", "0xD84D7B"):
+        check(hex in raw_merged, f"v0.4 テーマ色: {hex}")
+    check("CAGradientLayer" in merged and "backgroundGradient" in merged,
+          "v0.4: パステルピンクのグラデーション背景")
+    check("final class KeyGlyphView" in merged, "v0.4: コード描画のキーアイコン（外部画像なし）")
+    check("UIImpactFeedbackGenerator" in merged, "v0.4: 押し下げ時の軽いハプティクス")
+    check("immediateFired" in merged, "v0.4: 通常キーは touchesBegan で即時実行")
+    check("bringSubviewToFront" not in merged, "v0.4: 押下のたびに subview 順を並べ替えない")
+    check("candidateButtons" in merged, "v0.4: 候補チップのボタン再利用（毎打鍵で作り直さない）")
+    check("delaysContentTouches = false" in merged, "v0.4: 候補バーのタップ遅延なし")
+    check("memoryQueue" in merged and "minPersistInterval" in merged,
+          "v0.4: メモリ計測をバックグラウンド化・App Group 書込を間引き")
+    check("UIFont(name:" not in merged and "UIImage(named:" not in merged and "UIImage(systemName:" not in merged,
+          "v0.4: 外部フォント・外部画像・SF Symbols に依存しない")
+    check(".ttf" not in raw_merged and ".otf" not in raw_merged, "v0.4: フォントファイルを追加しない")
 
     # Gate 3b: モードは Android と同じ QWERTY / SYMBOLS / NUMERIC
     check("enum KeyboardMode" in merged, "モード定義 KeyboardMode")

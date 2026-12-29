@@ -67,6 +67,11 @@ enum FootprintLogStore {
         let wrote: Bool
     }
 
+    // v0.4: 2 秒ごとの App Group 書き込みを間引くためのプロセス内キャッシュ。
+    // 拡張側はバックグラウンドの直列キューから記録する。
+    private static var cachedLog: FootprintLog?
+    private static var lastPersistAt: Date?
+
     private static var defaults: UserDefaults? {
         UserDefaults(suiteName: AppGroup.resolve().identifier)
     }
@@ -76,18 +81,22 @@ enum FootprintLogStore {
         return load(from: defaults)
     }
 
+    /// 計測値を 1 回記録する。`minPersistInterval` を指定すると、App Group への
+    /// 実書き込み（UserDefaults + synchronize）は起動直後・初回・間隔経過時だけに間引く。
+    /// 間引いた間もピーク値などのログはプロセス内のキャッシュ上で最新に保たれる。
     @discardableResult
     static func recordSample(
         bytes: UInt64,
         isLaunch: Bool,
         source: MemoryProbe.Source,
         extensionInfo: ExtensionInfo = .empty,
-        now: Date = Date()
+        now: Date = Date(),
+        minPersistInterval: TimeInterval = 0
     ) -> SampleResult {
         guard let defaults = defaults else {
             return SampleResult(log: .empty, wrote: false)
         }
-        let existing = load(from: defaults)
+        let existing = cachedLog ?? load(from: defaults)
         var updated = existing
 
         if isLaunch {
@@ -106,15 +115,27 @@ enum FootprintLogStore {
         updated.extensionEntitledGroups = extensionInfo.entitledGroups
         updated.mozcStatus = extensionInfo.mozcStatus
 
-        write(updated, to: defaults)
-        let readBack = defaults.object(forKey: Key.latest) != nil
-            && UInt64(defaults.integer(forKey: Key.latest)) == bytes
-        updated.extensionWriteOK = readBack
-        write(updated, to: defaults)
-        return SampleResult(log: updated, wrote: readBack)
+        let dueForPersist = isLaunch
+            || lastPersistAt == nil
+            || existing.extensionWriteOK == nil
+            || now.timeIntervalSince(lastPersistAt ?? .distantPast) >= minPersistInterval
+        if dueForPersist {
+            write(updated, to: defaults)
+            let readBack = defaults.object(forKey: Key.latest) != nil
+                && UInt64(defaults.integer(forKey: Key.latest)) == bytes
+            if updated.extensionWriteOK != readBack {
+                updated.extensionWriteOK = readBack
+                write(updated, to: defaults)
+            }
+            lastPersistAt = now
+        }
+        cachedLog = updated
+        return SampleResult(log: updated, wrote: updated.extensionWriteOK ?? false)
     }
 
     static func reset() {
+        cachedLog = nil
+        lastPersistAt = nil
         guard let defaults = defaults else { return }
         let keys = [
             Key.launch,
