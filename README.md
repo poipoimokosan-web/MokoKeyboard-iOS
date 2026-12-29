@@ -1,8 +1,22 @@
-# MokoKeyboard iOS 試作・関門3b + v0.4.1（Android 版と同じ QWERTY 配列・さくらテーマ）
+# MokoKeyboard iOS 試作・関門3b + v0.4.1 + v0.5.0-exp1（Android 版と同じ QWERTY 配列・さくらテーマ・音声入力実験）
 
 MokoKeyboard の iPhone 版・最小試作のうち、**関門3b（Android 版 MokoKeyboard v0.9.30 と同じ配列・操作）** を実装したリポジトリです。
 関門2でリンクした Mozc（`libMozcEngine.a` + `mozc.data`）を使い、Android 版と同じ **QWERTY / SYMBOLS / NUMERIC の 3 モード** の日本語キーボードにしています。
 自分用の試作で、対象は iPhone SE2 / SE3（iOS 16.0 以上、iPhone 向け縦画面のみ）。
+
+## v0.5.0-exp1: 音声入力の実験（オンデバイス音声認識のみ・WKWebView 方式）
+
+> **実験版**です。通常のキー入力・変換・見た目は v0.4.1 のままで、音声ボタン（キーボード上部・候補バーの右端の小さなマイク）を足しただけです。
+> 元に戻すときはローカルタグ `v0.4.1-stable`（`a29e2b8`）へ戻すか、`DictationManager.swift` と `DictationCapability.swift` を外してこの節以外の差分を戻せば v0.4.1 へ戻せます。
+
+- **しくみ**: キーボード拡張の中で `WKWebView` の `getUserMedia` を使い、WebKit 側のプロセスでマイク音声を取ります。音声は JS で 16kHz モノラル Int16 PCM にされ、100ms（1600 サンプル）ごとの base64 チャンクで native へ届きます。native は `SFSpeechAudioBufferRecognitionRequest`（`requiresOnDeviceRecognition = true` 固定）へ流し込み、部分認識を差分で本文へ入れます。
+- **通常タイピングを巻き込まない**: 音声用の Web ビューはキーボード起動時には作らず、マイクボタンを押したときだけ遅延生成し、停止・終了・エラー・画面非表示で即座に破棄します。
+- **通信ゼロ・サーバー送信ゼロ**: HTML は `loadHTMLString(..., baseURL: https://moko.invalid/)` で読み込み、外部へは一切通信しません。`supportsOnDeviceRecognition` が false の端末・`ja-JP` の recognizer が作れない・許可がない、のいずれかならサーバーへフォールバックせず失敗させます。
+- **劣化設計**: マイク押下から 2 秒以内に録音が始まらなければタイムアウトして Web ビューを破棄し、上部の案内に「利用不可（理由）／標準キーボードの地球儀→マイクを使ってください」を出します。native→JS へ 1 秒ごとに ping を送り、途絶えたら JS 側でマイクの `track.stop()` と `AudioContext.close()` を自動実行します。WebContent プロセスが終了したら `WKNavigationDelegate` で検知して即破棄します。
+- **公開 API のみ**: スリープ抑止（`UIApplication.shared` 等）や隠し無音動画ループは入れていません。
+- **表示**: キーボード上部右側の小さな 2 行案内に、待機／準備中／録音中（タップで停止）／確定中／利用不可（理由）と、判定材料（`ja-JP` recognizer 作成可否・`supportsOnDeviceRecognition`・音声認識とマイクの許可状態）を出します。本体アプリには「マイクと音声認識を許可する」ボタンと、マイク許可状態／音声認識許可状態／`ja-JP` recognizer／`supportsOnDeviceRecognition: YES/NO`／キーボード側の最終状態を表示します。
+- **Info.plist / リンク**: 本体アプリとキーボード拡張の両方に `NSMicrophoneUsageDescription`・`NSSpeechRecognitionUsageDescription` を追加し、`WebKit.framework`・`Speech.framework`・`AVFoundation.framework` をリンクします。
+- **バージョン表記**: `MARKETING_VERSION = 0.5.0`、両 Info.plist の `MokoVersionLabel = v0.5.0-exp1`。
 
 ## v0.4: テンポ改善（爆速化）と見た目磨き
 
@@ -138,6 +152,7 @@ Shared/Sources/
   AppGroup.swift                     App Group の解決（署名の Entitlements を優先・一致状態の判定）
   MemoryProbe.swift                  phys_footprint / resident_size の取得
   FootprintLogStore.swift            App Group への計測ログ・拡張側状態の読み書き
+  DictationCapability.swift          v0.5.0-exp1: 音声入力の前提（ja-JP recognizer / supportsOnDeviceRecognition / 許可状態）の共有判定
   MemoryFormat.swift                 表示フォーマット
 MokoKeyboardApp/
   Info.plist / MokoKeyboardApp.entitlements
@@ -149,6 +164,7 @@ MokoKeyboardExtension/
   Sources/KeyLayouts.swift          関門3b: Android 版と同じ 3 モードのキー配列定義（KeySpec / KeyCommand / KeyboardLayouts）
   Sources/FlickKeyView.swift        関門3b: キービュー（タップ・NUMERIC 3 キーのフリック・長押し削除・⇧ 長押し・return_modes の上下判定）
   Sources/KeyGridView.swift         行ごとの重み付きグリッドレイアウト
+  Sources/DictationManager.swift    v0.5.0-exp1: 音声入力の実験（WKWebView の getUserMedia → 100ms チャンク → オンデバイス音声認識）
   Sources/MozcEngine.swift          関門2〜3b: C ブリッジの Swift ラッパー（input / backspace / commit_ex の CommitOutcome 対応）
   Sources/MokoKeyboardExtension-Bridging-Header.h  MozcBridge.h を Swift から見せる
 tools/
@@ -172,6 +188,21 @@ tools/
    - 拡張は `LIBRARY_SEARCH_PATHS=$(SRCROOT)/build/MozcEngine` + `OTHER_LDFLAGS=-lMozcEngine` でリンク
 4. `xcodegen generate` → `xcodebuild ... CODE_SIGNING_ALLOWED=NO build` → `tools/verify_products.sh` → 未署名 IPA と ad-hoc 署名 IPA を作成・アップロード
    - `tools/verify_products.sh` は `moko_mozc_create` / `moko_mozc_input` / `moko_mozc_backspace` / `moko_mozc_commit_ex` のシンボルも確認（未使用の `moko_mozc_convert` は Release の dead-strip で消えるため対象は使用中のシンボル）
+
+## 実機確認手順（v0.5.0-exp1 音声入力・SE2 / SE3）
+
+前提: SideStore で `MokoKeyboard-v0.5.0-exp1-SideStore用.ipa` を入れ、本体アプリ MokoKeyboard を一度開いて「マイクと音声認識を許可する」を押し、両方のダイアログで許可する。
+
+- [ ] 本体アプリ上部の「音声入力（v0.5.0-exp1 実験）」に、マイク許可状態＝許可済み／音声認識許可状態＝許可済み／ja-JP recognizer＝作成可／supportsOnDeviceRecognition＝YES（または NO）／判定材料が出る
+- [ ] `supportsOnDeviceRecognition` が NO の端末では「現在の判定: 利用不可（オンデバイス認識に非対応）」になり、キーボードでも音声ボタンを押すと案内だけ出て録音しない
+- [ ] 設定 → 一般 → キーボード → キーボード → MokoKeyboard → **フルアクセスを許可** をオンにする
+- [ ] メモアプリ等で MokoKeyboard を開くと、通常の QWERTY キーボードと上部のメモリ行＋右側の 2 行案内（`音声: 待機（オンデバイス認識）` など）が出て、通常のタイピング・変換は v0.4.1 と同じに動く（音声ボタンを押すまで音声用 Web ビューは作られない）
+- [ ] 候補バー右端の小さなマイクボタンを押す → `音声: 準備中…` → すぐに `音声: 録音中（タップで停止）` に変わる（2 秒以内に変わらない・利用不可の理由が出る場合は、本体アプリの許可とオンラインデバイス対応を確認）
+- [ ] 「こんにちは」と話す → 下線なしの確定テキストとして `こんにちは` が本文へ入る（部分認識で重複しない・言い直すと差分だけ置き換わる）
+- [ ] 録音中にもう一度マイクボタンをタップ → `音声: 確定中…` → `音声: 待機…` に戻り、末尾の認識結果が確定する。マイク表示（オレンジの点）が消える
+- [ ] 録音中に通常キーを押すか画面を閉じると、音声入力は即座に止まり、Web ビューは破棄される（次の打鍵は通常どおり）
+- [ ] 本体アプリの「ログ更新」で、キーボード側の最終状態（例: `待機（オンデバイス対応・許可確認済み）`／`利用不可（理由）`）とメモリ計測が更新される
+- [ ] ピーク phys_footprint が 40MB の合格目安に収まるか確認する（音声入力中は WKWebView の分だけ増える）
 
 ## 実機確認手順（関門3bチェックリスト・SE2 / SE3）
 

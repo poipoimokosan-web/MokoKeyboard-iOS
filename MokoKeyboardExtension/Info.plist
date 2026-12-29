@@ -20,6 +20,8 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>MokoVersionLabel</key>
+	<string>v0.5.0-exp1</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionAttributes</key>
@@ -38,5 +40,9 @@
 		<key>NSExtensionPrincipalClass</key>
 		<string>$(PRODUCT_MODULE_NAME).KeyboardViewController</string>
 	</dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>音声入力（オンデバイス音声認識）のためにマイクを使用します。音声は端末内だけで処理し、外部へは送信しません。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>音声入力をオンデバイス音声認識でテキストに変換するために使用します。音声は端末内だけで処理し、外部へは送信しません。</string>
 </dict>
 </plist>

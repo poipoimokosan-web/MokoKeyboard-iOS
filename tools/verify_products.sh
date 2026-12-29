@@ -49,6 +49,20 @@ PRINCIPAL="$(pb "$APPEX/Info.plist" :NSExtension:NSExtensionPrincipalClass)"
 echo "$PRINCIPAL" | grep -q 'KeyboardViewController$' || fail "NSExtensionPrincipalClass 不正: $PRINCIPAL"
 ok "NSExtensionPrincipalClass = $PRINCIPAL"
 
+# --- v0.5.0-exp1: 音声入力（オンデバイス認識の実験）の利用目的とバージョン ---
+for pair in "本体:$APP/Info.plist" "拡張:$APPEX/Info.plist"; do
+  label="${pair%%:*}"
+  plist="${pair#*:}"
+  MIC_DESC="$(pb "$plist" :NSMicrophoneUsageDescription)"
+  [ -n "$MIC_DESC" ] || fail "$label Info.plist に NSMicrophoneUsageDescription がない"
+  SPEECH_DESC="$(pb "$plist" :NSSpeechRecognitionUsageDescription)"
+  [ -n "$SPEECH_DESC" ] || fail "$label Info.plist に NSSpeechRecognitionUsageDescription がない"
+  ok "$label Info.plist: NSMicrophoneUsageDescription / NSSpeechRecognitionUsageDescription あり"
+done
+LABEL="$(pb "$APPEX/Info.plist" :MokoVersionLabel)"
+[ "$LABEL" = "v0.5.0-exp1" ] || fail "拡張 MokoVersionLabel 不一致: $LABEL"
+ok "MokoVersionLabel = $LABEL"
+
 for pair in \
   "本体:$ROOT/MokoKeyboardApp/MokoKeyboardApp.entitlements" \
   "拡張:$ROOT/MokoKeyboardExtension/MokoKeyboardExtension.entitlements"; do

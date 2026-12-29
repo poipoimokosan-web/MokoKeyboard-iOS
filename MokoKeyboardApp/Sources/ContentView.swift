@@ -1,18 +1,24 @@
+import AVFoundation
 import Combine
+import Speech
 import SwiftUI
 import UIKit
 
 /// 関門2の本体アプリ最小画面。
 /// キーボード有効化手順と、App Group 経由の phys_footprint 計測ログ・拡張側の状態を表示する。
+/// v0.5.0-exp1: 音声入力（オンデバイス音声認識の実験）の許可ボタンと判定材料の表示を追加。
 struct ContentView: View {
     @State private var log: FootprintLog = FootprintLogStore.load()
     @State private var resolution: AppGroup.Resolution = AppGroup.resolve()
     @State private var appFootprintText: String = MemoryFormat.megabytes(MemoryProbe.current().primaryBytes)
+    @State private var dictationSnapshot: DictationCapability.Snapshot? = nil
+    @State private var permissionRequestInFlight: Bool = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 setupSection
+                dictationSection
                 memorySection
                 groupSection
             }
@@ -31,10 +37,72 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("キーボードの有効化手順")
                 .font(.headline)
+            Text("バージョン: \(versionLabel)")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             Text("1. 「設定」アプリを開く\n2. 「一般」→「キーボード」→「キーボード」→「新しいキーボードを追加」\n3. 「MokoKeyboard」を選んで追加\n4. 「MokoKeyboard」をタップして「フルアクセスを許可」をオンにする\n5. メモアプリなどの入力欄で地球儀キーを押し、MokoKeyboard に切り替える")
                 .font(.body)
                 .fixedSize(horizontal: false, vertical: true)
             Text("※ 4 のフルアクセスは、本体アプリと計測ログを共有する App Group を使うために必要です。\n※ このアプリとキーボードはネットワーク通信を一切行いません。入力内容の収集や外部への送信もありません。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var dictationSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("音声入力（v0.5.0-exp1 実験・オンデバイス認識のみ）")
+                .font(.headline)
+
+            if let snapshot = dictationSnapshot {
+                metricRow(title: "マイク許可状態", value: snapshot.microphoneStatusText)
+                metricRow(title: "音声認識許可状態", value: snapshot.speechStatusText)
+                metricRow(title: "ja-JP recognizer", value: snapshot.recognizerExists ? "作成可" : "作成不可")
+                metricRow(title: "ja-JP recognizer 利用可能", value: snapshot.recognizerAvailable ? "YES" : "NO")
+                metricRow(
+                    title: "supportsOnDeviceRecognition",
+                    value: snapshot.supportsOnDeviceRecognition ? "YES" : "NO"
+                )
+                if let reason = DictationCapability.blockingReason(for: snapshot) {
+                    Text("現在の判定: 利用不可（\(reason)）")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("現在の判定: 利用可能（オンデバイス認識のみ・サーバー送信なし）")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text("判定材料: \(DictationCapability.materialSummary(for: snapshot))")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("判定材料を確認中…")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            if !log.dictationStatus.isEmpty {
+                Text("キーボード側の最終状態: \(log.dictationStatus)")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Button {
+                requestDictationPermissions()
+            } label: {
+                Text("マイクと音声認識を許可する")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(permissionRequestInFlight)
+
+            Text("※ キーボード拡張からは許可のダイアログを出せないため、この本体アプリで一度許可してください。\n※ 音声はオンデバイス音声認識（requiresOnDeviceRecognition = true）だけで処理し、サーバーへは送信しません。オンデバイス非対応の端末では音声入力は利用不可になります。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -125,6 +193,12 @@ struct ContentView: View {
         }
     }
 
+    private var versionLabel: String {
+        let label = Bundle.main.object(forInfoDictionaryKey: "MokoVersionLabel") as? String
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        return "\(label ?? "v0.5.0-exp1")（\(short ?? "0.5.0")）"
+    }
+
     private func entitlementsText(_ value: AppGroup.Resolution) -> String {
         if value.isFromEntitlement {
             return value.entitledGroups.joined(separator: ", ")
@@ -167,5 +241,28 @@ struct ContentView: View {
         log = FootprintLogStore.load()
         resolution = AppGroup.resolve()
         appFootprintText = MemoryFormat.megabytes(MemoryProbe.current().primaryBytes)
+        dictationSnapshot = DictationCapability.snapshot()
+    }
+
+    /// マイク → 音声認識の順に許可を求める（ダイアログは本体アプリでしか出せない）。
+    private func requestDictationPermissions() {
+        guard !permissionRequestInFlight else { return }
+        permissionRequestInFlight = true
+        requestMicrophonePermission { _ in
+            SFSpeechRecognizer.requestAuthorization { _ in
+                DispatchQueue.main.async {
+                    permissionRequestInFlight = false
+                    reload()
+                }
+            }
+        }
+    }
+
+    private func requestMicrophonePermission(_ completion: @escaping (Bool) -> Void) {
+        AVAudioSession.sharedInstance().requestRecordPermission { granted in
+            DispatchQueue.main.async {
+                completion(granted)
+            }
+        }
     }
 }

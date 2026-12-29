@@ -14,6 +14,8 @@ struct FootprintLog: Equatable {
     var extensionEntitledGroups: [String]
     var extensionWriteOK: Bool?
     var mozcStatus: String
+    // v0.5.0-exp1: 拡張側の音声入力の最終状態（判定材料の要約・利用不可の理由）
+    var dictationStatus: String
 
     static let empty = FootprintLog(
         launchBytes: nil,
@@ -26,7 +28,8 @@ struct FootprintLog: Equatable {
         extensionGroupIdentifier: "",
         extensionEntitledGroups: [],
         extensionWriteOK: nil,
-        mozcStatus: ""
+        mozcStatus: "",
+        dictationStatus: ""
     )
 
     var hasData: Bool {
@@ -49,6 +52,8 @@ enum FootprintLogStore {
         static let extensionEntitledGroups = "gate2.ag.extensionEntitledGroups"
         static let extensionWriteOK = "gate2.ag.extensionWriteOK"
         static let mozcStatus = "gate2.mozc.status"
+        // v0.5.0-exp1で追加
+        static let dictationStatus = "v050.dictation.status"
     }
 
     /// 拡張側から記録する追加情報。
@@ -56,6 +61,7 @@ enum FootprintLogStore {
         var groupIdentifier: String
         var entitledGroups: [String]
         var mozcStatus: String
+        var dictationStatus: String = ""
 
         static let empty = ExtensionInfo(groupIdentifier: "", entitledGroups: [], mozcStatus: "")
     }
@@ -139,6 +145,7 @@ enum FootprintLogStore {
         updated.extensionGroupIdentifier = extensionInfo.groupIdentifier
         updated.extensionEntitledGroups = extensionInfo.entitledGroups
         updated.mozcStatus = extensionInfo.mozcStatus
+        updated.dictationStatus = extensionInfo.dictationStatus
 
         let dueForPersist = isLaunch
             || lastPersistAt == nil
@@ -173,7 +180,8 @@ enum FootprintLogStore {
             Key.extensionGroupID,
             Key.extensionEntitledGroups,
             Key.extensionWriteOK,
-            Key.mozcStatus
+            Key.mozcStatus,
+            Key.dictationStatus
         ]
         for key in keys {
             defaults.removeObject(forKey: key)
@@ -200,7 +208,8 @@ enum FootprintLogStore {
             extensionGroupIdentifier: defaults.string(forKey: Key.extensionGroupID) ?? "",
             extensionEntitledGroups: entitled,
             extensionWriteOK: writeOK,
-            mozcStatus: defaults.string(forKey: Key.mozcStatus) ?? ""
+            mozcStatus: defaults.string(forKey: Key.mozcStatus) ?? "",
+            dictationStatus: defaults.string(forKey: Key.dictationStatus) ?? ""
         )
     }
 
@@ -242,6 +251,7 @@ enum FootprintLogStore {
             defaults.removeObject(forKey: Key.extensionWriteOK)
         }
         defaults.set(log.mozcStatus, forKey: Key.mozcStatus)
+        defaults.set(log.dictationStatus, forKey: Key.dictationStatus)
         // cfprefsd 経由で別プロセス（本体アプリ／拡張）へ早く反映させるため同期する。
         // iOS 12 以降は非推奨 API だが App Group 共有の定番で、動作に問題はない。
         _ = defaults.synchronize()

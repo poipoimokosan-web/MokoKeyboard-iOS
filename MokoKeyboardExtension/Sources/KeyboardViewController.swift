@@ -107,12 +107,22 @@ final class KeyboardViewController: UIInputViewController {
     private let keyGridView = KeyGridView()
     private var keyViews: [FlickKeyView] = []
 
+    // MARK: - v0.5.0-exp1: 音声入力（オンデバイス音声認識の実験。音声用の Web ビューはマイク押下時だけ遅延生成）
+    private let dictation = DictationManager()
+    private let dictationMicButton = UIButton(type: .custom)
+    private let dictationMicGlyph = KeyGlyphView()
+    private let dictationLabel = UILabel()
+    private var dictationInsertedText = ""
+    private var dictationCapabilityChecked = false
+    private var dictationStatusSummary = "待機"
+
     // MARK: - Lifecycle
 
     override func viewDidLoad() {
         super.viewDidLoad()
         overrideUserInterfaceStyle = .light
         configureLayout()
+        configureDictation()
         rebuildKeyboard()
         agResolution = AppGroup.resolve()
         mozc.loadFromBundle()
@@ -124,10 +134,13 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillAppear(animated)
         refreshMemory(isLaunch: false)
         startRefreshTimer()
+        refreshDictationCapability()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        // 画面非表示は即座に音声入力を止めて音声用の Web ビューを破棄する（通常キー入力に持ち越さない）。
+        dictation.cancel()
         stopRefreshTimer()
         // 消える前に最新値を 1 回だけ確実に書き込む。
         refreshMemory(isLaunch: false, forcePersist: true)
@@ -145,6 +158,7 @@ final class KeyboardViewController: UIInputViewController {
 
     deinit {
         refreshTimer?.invalidate()
+        dictation.cancel()
     }
 
     // MARK: - Layout
@@ -164,7 +178,7 @@ final class KeyboardViewController: UIInputViewController {
         memoryLabel.translatesAutoresizingMaskIntoConstraints = false
         memoryLabel.font = .monospacedDigitSystemFont(ofSize: 8.5, weight: .medium)
         memoryLabel.textColor = MokoTheme.memoryText
-        memoryLabel.textAlignment = .center
+        memoryLabel.textAlignment = .left
         memoryLabel.numberOfLines = 1
         memoryLabel.adjustsFontSizeToFitWidth = true
         memoryLabel.minimumScaleFactor = 0.7
@@ -205,10 +219,17 @@ final class KeyboardViewController: UIInputViewController {
         keyGridView.translatesAutoresizingMaskIntoConstraints = false
         keyGridView.backgroundColor = .clear
 
+        dictationLabel.translatesAutoresizingMaskIntoConstraints = false
+        dictationMicButton.translatesAutoresizingMaskIntoConstraints = false
+        dictationMicGlyph.translatesAutoresizingMaskIntoConstraints = false
+
         view.addSubview(memoryLabel)
+        view.addSubview(dictationLabel)
         view.addSubview(candidateBar)
         candidateBar.addSubview(preeditLabel)
         candidateBar.addSubview(candidateScroll)
+        candidateBar.addSubview(dictationMicButton)
+        dictationMicButton.addSubview(dictationMicGlyph)
         view.addSubview(keyGridView)
 
         // 数字列を含む 5 行 + 候補バーが収まる高さ（SE2 実機で確認する目安）。
@@ -220,14 +241,24 @@ final class KeyboardViewController: UIInputViewController {
             lessThanOrEqualTo: candidateBar.widthAnchor,
             multiplier: 0.42
         )
+        // 音声入力の状態・判定材料の案内（上部右側の 2 行）。
+        let dictationLabelMaxWidth = dictationLabel.widthAnchor.constraint(
+            lessThanOrEqualTo: view.widthAnchor,
+            multiplier: 0.58
+        )
 
         NSLayoutConstraint.activate([
-            memoryLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 1),
+            memoryLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 5),
             memoryLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
-            memoryLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
+            memoryLabel.trailingAnchor.constraint(equalTo: dictationLabel.leadingAnchor, constant: -4),
             memoryLabel.heightAnchor.constraint(equalToConstant: 11),
 
-            candidateBar.topAnchor.constraint(equalTo: memoryLabel.bottomAnchor, constant: 1),
+            dictationLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 1),
+            dictationLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -6),
+            dictationLabel.heightAnchor.constraint(equalToConstant: 22),
+            dictationLabelMaxWidth,
+
+            candidateBar.topAnchor.constraint(equalTo: dictationLabel.bottomAnchor, constant: 1),
             candidateBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 5),
             candidateBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -5),
             candidateBar.heightAnchor.constraint(equalToConstant: 34),
@@ -236,8 +267,18 @@ final class KeyboardViewController: UIInputViewController {
             preeditLabel.centerYAnchor.constraint(equalTo: candidateBar.centerYAnchor),
             preeditMaxWidth,
 
+            dictationMicButton.trailingAnchor.constraint(equalTo: candidateBar.trailingAnchor, constant: -4),
+            dictationMicButton.centerYAnchor.constraint(equalTo: candidateBar.centerYAnchor),
+            dictationMicButton.widthAnchor.constraint(equalToConstant: 30),
+            dictationMicButton.heightAnchor.constraint(equalToConstant: 26),
+
+            dictationMicGlyph.centerXAnchor.constraint(equalTo: dictationMicButton.centerXAnchor),
+            dictationMicGlyph.centerYAnchor.constraint(equalTo: dictationMicButton.centerYAnchor),
+            dictationMicGlyph.widthAnchor.constraint(equalToConstant: 18),
+            dictationMicGlyph.heightAnchor.constraint(equalToConstant: 18),
+
             candidateScroll.leadingAnchor.constraint(equalTo: preeditLabel.trailingAnchor, constant: 4),
-            candidateScroll.trailingAnchor.constraint(equalTo: candidateBar.trailingAnchor, constant: -6),
+            candidateScroll.trailingAnchor.constraint(equalTo: dictationMicButton.leadingAnchor, constant: -4),
             candidateScroll.topAnchor.constraint(equalTo: candidateBar.topAnchor, constant: 3),
             candidateScroll.bottomAnchor.constraint(equalTo: candidateBar.bottomAnchor, constant: -3),
 
@@ -306,6 +347,7 @@ final class KeyboardViewController: UIInputViewController {
         let resolution = agResolution
         let mozcStatus = mozc.statusText
         let mozcReady = mozc.isReady
+        let dictationStatus = dictationStatusSummary
         let persistInterval: TimeInterval = (isLaunch || forcePersist) ? 0 : Self.memoryPersistInterval
         memoryQueue.async { [weak self] in
             let snapshot = MemoryProbe.current()
@@ -314,7 +356,8 @@ final class KeyboardViewController: UIInputViewController {
                 let info = FootprintLogStore.ExtensionInfo(
                     groupIdentifier: resolution.identifier,
                     entitledGroups: resolution.entitledGroups,
-                    mozcStatus: mozcStatus
+                    mozcStatus: mozcStatus,
+                    dictationStatus: dictationStatus
                 )
                 let sample = FootprintLogStore.recordSample(
                     bytes: bytes,
@@ -359,6 +402,162 @@ final class KeyboardViewController: UIInputViewController {
     private func stopRefreshTimer() {
         refreshTimer?.invalidate()
         refreshTimer = nil
+    }
+
+    // MARK: - v0.5.0-exp1: 音声入力（オンデバイス音声認識）
+
+    private func configureDictation() {
+        dictationLabel.font = .systemFont(ofSize: 7.0, weight: .semibold)
+        dictationLabel.textColor = MokoTheme.inkSoft
+        dictationLabel.textAlignment = .right
+        dictationLabel.numberOfLines = 2
+        dictationLabel.lineBreakMode = .byCharWrapping
+        dictationLabel.text = "音声: 待機"
+
+        dictationMicButton.backgroundColor = MokoTheme.controlKeyFace
+        dictationMicButton.layer.cornerRadius = 8
+        dictationMicButton.layer.cornerCurve = .continuous
+        dictationMicButton.layer.borderWidth = 0.9
+        dictationMicButton.layer.borderColor = MokoTheme.controlKeyBorder.cgColor
+        dictationMicButton.isExclusiveTouch = false
+        dictationMicButton.addTarget(self, action: #selector(tapDictationMic), for: .touchUpInside)
+
+        dictationMicGlyph.glyph = .microphone
+        dictationMicGlyph.tint = MokoTheme.icon
+        dictationMicGlyph.isUserInteractionEnabled = false
+
+        dictation.onPhaseChange = { [weak self] phase in
+            self?.dictationPhaseChanged(phase)
+        }
+        dictation.onTextChange = { [weak self] text in
+            self?.applyDictationText(text)
+        }
+        dictation.onRecognitionEnded = { [weak self] in
+            self?.dictationInsertedText = ""
+        }
+        refreshDictationCapability()
+    }
+
+    /// 判定材料（ja-JP recognizer / supportsOnDeviceRecognition / 音声認識・マイクの許可）を
+    /// バックグラウンドで確認し、上部の小さな案内に出す。
+    private func refreshDictationCapability() {
+        memoryQueue.async { [weak self] in
+            let snapshot = DictationCapability.snapshot()
+            let guide = DictationCapability.compactGuide(for: snapshot)
+            let blocking = DictationCapability.blockingReason(for: snapshot)
+            let summary = blocking.map { "利用不可（\($0)）" } ?? "待機（オンデバイス対応・許可確認済み）"
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.dictationCapabilityChecked = true
+                guard self.dictation.phase == .idle else { return }
+                if self.dictationLabel.text != guide {
+                    self.dictationLabel.text = guide
+                }
+                let changed = self.dictationStatusSummary != summary
+                self.dictationStatusSummary = summary
+                if changed {
+                    self.persistDictationStatus()
+                }
+            }
+        }
+    }
+
+    @objc private func tapDictationMic() {
+        switch dictation.phase {
+        case .preparing, .recording:
+            dictation.stop()
+        case .finishing:
+            return
+        case .idle, .unavailable:
+            startDictation()
+        }
+    }
+
+    private func startDictation() {
+        if !composingText.isEmpty {
+            commitCompositionAsIs()
+        }
+        dictationInsertedText = ""
+        let snapshot = DictationCapability.snapshot()
+        dictationCapabilityChecked = true
+        if let reason = DictationCapability.blockingReason(for: snapshot) {
+            // オンデバイス非対応・許可なしはサーバーへフォールバックせず、ここで失敗させる。
+            dictationLabel.text = DictationCapability.compactGuide(for: snapshot)
+            dictationStatusSummary = "利用不可（\(reason)）"
+            persistDictationStatus()
+            return
+        }
+        dictation.start(in: view)
+    }
+
+    private func dictationPhaseChanged(_ phase: DictationManager.Phase) {
+        switch phase {
+        case .idle:
+            setDictationMicActive(false)
+            dictationStatusSummary = "待機"
+            if dictationCapabilityChecked {
+                let snapshot = DictationCapability.snapshot()
+                if DictationCapability.blockingReason(for: snapshot) == nil {
+                    dictationStatusSummary = "待機（オンデバイス対応・許可確認済み）"
+                } else {
+                    dictationStatusSummary = "利用不可（\(DictationCapability.blockingReason(for: snapshot) ?? "不明")）"
+                }
+                dictationLabel.text = DictationCapability.compactGuide(for: snapshot)
+            } else {
+                dictationLabel.text = "音声: 待機"
+            }
+        case .preparing:
+            setDictationMicActive(true)
+            dictationLabel.text = "音声: 準備中…"
+            dictationStatusSummary = "準備中"
+        case .recording:
+            setDictationMicActive(true)
+            dictationLabel.text = "音声: 録音中（タップで停止）\nオンデバイス認識・通信なし"
+            dictationStatusSummary = "録音中（オンデバイス認識）"
+        case .finishing:
+            setDictationMicActive(false)
+            dictationLabel.text = "音声: 確定中…"
+            dictationStatusSummary = "確定中"
+        case .unavailable(let reason):
+            setDictationMicActive(false)
+            dictationLabel.text = "音声: 利用不可（\(reason)）\n標準キーボードの地球儀→マイクを使ってください"
+            dictationStatusSummary = "利用不可（\(reason)）"
+        }
+        persistDictationStatus()
+    }
+
+    private func setDictationMicActive(_ active: Bool) {
+        dictationMicButton.backgroundColor = active ? MokoTheme.toggledFace : MokoTheme.controlKeyFace
+        dictationMicButton.layer.borderColor = (active ? MokoTheme.toggledBorder : MokoTheme.controlKeyBorder).cgColor
+        dictationMicGlyph.isActive = active
+    }
+
+    private func persistDictationStatus() {
+        refreshMemory(isLaunch: false, forcePersist: true)
+    }
+
+    /// 音声入力の認識テキストを確定テキストとして挿入する（marked text は使わない）。
+    /// 前回挿入分との共通接頭辞より後ろだけを削除・再挿入し、部分認識の重複挿入を防ぐ。
+    private func applyDictationText(_ text: String) {
+        guard dictation.isActive else { return }
+        let oldChars = Array(dictationInsertedText)
+        let newChars = Array(text)
+        if oldChars == newChars { return }
+        var common = 0
+        let limit = min(oldChars.count, newChars.count)
+        while common < limit && oldChars[common] == newChars[common] {
+            common += 1
+        }
+        let deleteCount = oldChars.count - common
+        if deleteCount > 0 {
+            for _ in 0..<deleteCount {
+                textDocumentProxy.deleteBackward()
+            }
+        }
+        if common < newChars.count {
+            textDocumentProxy.insertText(String(newChars[common...]))
+        }
+        dictationInsertedText = text
     }
 
     // MARK: - Candidate bar
@@ -425,6 +624,9 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     @objc private func tapCandidate(_ sender: UIButton) {
+        if dictation.isActive {
+            dictation.cancel()
+        }
         commitCandidate(at: sender.tag)
     }
 
@@ -513,6 +715,10 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: - Commands
 
     private func handle(_ command: KeyCommand) {
+        if dictation.isActive {
+            // 音声入力中に通常キーが押されたら、即座に音声入力を止めてからキーを処理する。
+            dictation.cancel()
+        }
         switch command {
         case .type(let text):
             handleType(text)

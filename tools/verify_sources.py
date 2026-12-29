@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import plistlib
+import re
 import sys
 from pathlib import Path
 
@@ -20,6 +21,7 @@ EXT_BUNDLE_ID = "jp.moko.keyboard.ios.keyboard"
 APP_GROUP = "group.jp.moko.keyboard.ios"
 DEPLOYMENT_TARGET = "16.0"
 MOZC_COMMIT = "ddd9730b068387631e3b4d212314ef0ed93befe0"
+VERSION_LABEL = "v0.5.0-exp1"
 
 errors: list[str] = []
 notes: list[str] = []
@@ -88,6 +90,16 @@ def check_plists() -> None:
         "本体 CFBundleIdentifier = $(PRODUCT_BUNDLE_IDENTIFIER)",
     )
 
+    # v0.5.0-exp1: 音声入力（オンデバイス認識の実験）の利用目的とバージョン表記
+    for label, info in (("本体", app_info), ("拡張", ext_info)):
+        for key in ("NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"):
+            value = info.get(key)
+            check(
+                isinstance(value, str) and len(value.strip()) > 0,
+                f"{label} Info.plist: {key} あり",
+            )
+        check(info.get("MokoVersionLabel") == VERSION_LABEL, f"{label} Info.plist: MokoVersionLabel = {VERSION_LABEL}")
+
 
 def check_project_yml() -> None:
     text = (ROOT / "project.yml").read_text(encoding="utf-8")
@@ -117,11 +129,20 @@ def check_project_yml() -> None:
     check("- path: MozcData" in lines, "project.yml: 拡張リソースに MozcData (mozc.data) を含める")
     check("-lc++" in text and "-framework CoreFoundation" in text,
           "project.yml: OTHER_LDFLAGS に -lc++ / CoreFoundation")
+    # v0.5.0-exp1: 音声入力の実験（WebKit / Speech / AVFoundation）とバージョン
+    check('MARKETING_VERSION: "0.5.0"' in lines, "project.yml: MARKETING_VERSION = 0.5.0")
+    for framework in ("WebKit.framework", "Speech.framework", "AVFoundation.framework"):
+        check(
+            text.count(f"- sdk: {framework}") == 2,
+            f"project.yml: {framework} を本体と拡張の両方でリンク",
+        )
     # Gate 3: キーボードの Swift ソース（FlickKeyView / KeyGridView / KeyLayouts）は Sources 配下に置く
     ext_sources = ROOT / "MokoKeyboardExtension" / "Sources"
     for name in ("KeyboardViewController.swift", "MozcEngine.swift", "FlickKeyView.swift",
-                 "KeyGridView.swift", "KeyLayouts.swift"):
+                 "KeyGridView.swift", "KeyLayouts.swift", "DictationManager.swift"):
         check((ext_sources / name).is_file(), f"拡張ソース: {name} が存在")
+    check((ROOT / "Shared" / "Sources" / "DictationCapability.swift").is_file(),
+          "共有ソース: DictationCapability.swift が存在")
 
 
 def strip_c_like(source: str) -> str:
@@ -329,9 +350,76 @@ def check_swift() -> None:
     for old_test_key in ("短文", "長文", "連続10"):
         check(old_test_key not in raw_merged, f"関門2のテストキー「{old_test_key}」が残っていない")
 
-    # 禁止表現（音声入力など）を含まないこと
-    lower = merged.lower()
-    check("speech" not in lower and "microphone" not in lower, "音声入力関連 API なし")
+    # v0.5.0-exp1: 音声入力（WKWebView の getUserMedia で集音し、オンデバイス音声認識へ流す実験）
+    dict_source = (ext_sources_path / "DictationManager.swift").read_text(encoding="utf-8")
+    dict_stripped = strip_c_like(dict_source)
+    cap_source = (ROOT / "Shared/Sources/DictationCapability.swift").read_text(encoding="utf-8")
+    cap_stripped = strip_c_like(cap_source)
+    app_source = (ROOT / "MokoKeyboardApp/Sources/ContentView.swift").read_text(encoding="utf-8")
+    kvc_source = (ext_sources_path / "KeyboardViewController.swift").read_text(encoding="utf-8")
+    check("import WebKit" in dict_source and "import Speech" in dict_source and "import AVFoundation" in dict_source,
+          "音声入力: DictationManager は WebKit / Speech / AVFoundation を import")
+    check("final class DictationManager" in dict_stripped, "音声入力: DictationManager クラス")
+    check("final class WeakScriptMessageHandler" in dict_stripped and "WKScriptMessageHandler" in dict_stripped,
+          "音声入力: WKScriptMessageHandler 経由で JS から受け取る")
+    check("request.requiresOnDeviceRecognition = true" in dict_stripped,
+          "音声入力: requiresOnDeviceRecognition = true（オンデバイス固定）")
+    check("supportsOnDeviceRecognition" in dict_stripped and "supportsOnDeviceRecognition" in cap_stripped,
+          "音声入力: supportsOnDeviceRecognition を事前確認")
+    check("supportsOnDeviceRecognition" in app_source, "本体アプリ: supportsOnDeviceRecognition を表示")
+    check('static let localeIdentifier = "ja-JP"' in cap_source, "音声入力: ロケールは ja-JP")
+    check("SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier))" in cap_stripped,
+          "音声入力: SFSpeechRecognizer(locale:) で ja-JP 認識器を作れるか確認")
+    check("requestMediaCapturePermissionFor" in dict_stripped, "音声入力: WKUIDelegate でマイク許可を返す")
+    check("loadHTMLString(Self.page, baseURL: Self.baseURL)" in dict_stripped,
+          "音声入力: loadHTMLString で HTML を読み込む")
+    check('"https://moko.invalid/"' in dict_source, "音声入力: secure context は未到達の moko.invalid ドメイン")
+    check("getUserMedia" in dict_source, "音声入力: JS で getUserMedia を使う")
+    check("window.__mokoPing" in dict_source and "window.__mokoStop" in dict_source,
+          "音声入力: native→JS のハートビート ping と stop")
+    check("heartbeatInterval: TimeInterval = 1.0" in dict_stripped, "音声入力: ping は 1 秒ごと")
+    check("startTimeout: TimeInterval = 2.0" in dict_stripped, "音声入力: 2 秒の起動タイムアウト")
+    check("webViewWebContentProcessDidTerminate" in dict_stripped, "音声入力: WebContent プロセス終了を検知")
+    check("sampleRate: Double = 16_000" in dict_stripped and "chunkSamples = 1600" in dict_stripped,
+          "音声入力: 16kHz モノラル Int16・100ms（1600 サンプル）チャンク")
+    check("context.close()" in dict_source and "getTracks().forEach" in dict_source,
+          "音声入力: JS 側で ping 途絶時に track.stop と AudioContext.close を実行")
+    check("createScriptProcessor" in dict_source and "btoa(" in dict_source,
+          "音声入力: JS で PCM を base64 にして送る")
+    check("WKWebView" not in kvc_source and "WKWebView" not in app_source,
+          "音声入力: WKWebView は DictationManager 内だけ（キーボード起動時には作らない）")
+    check("func start(in view: UIView)" in dict_stripped and "private func createWebView(in view: UIView)" in dict_stripped,
+          "音声入力: WKWebView はマイク押下（start）時に遅延生成")
+    check("removeFromSuperview()" in dict_stripped and "self.webView = nil" in dict_stripped,
+          "音声入力: 停止・終了時に WKWebView を即座に破棄")
+    check("webView.stopLoading()" in dict_stripped and "removeScriptMessageHandler" in dict_stripped,
+          "音声入力: WebView の停止とメッセージハンドラの解除")
+    check("func cancel()" in dict_stripped and "dictation.cancel()" in kvc_source,
+          "音声入力: 画面非表示・割り込みで即停止する cancel()")
+    check("private func applyDictationText(_ text: String)" in kvc_source,
+          "音声入力: 部分認識の差分確定（重複挿入を防ぐ）")
+    check("AVAudioSession.sharedInstance().requestRecordPermission" in app_source
+          and "SFSpeechRecognizer.requestAuthorization" in app_source,
+          "本体アプリ: マイクと音声認識の許可ボタン")
+    check("マイクと音声認識を許可する" in app_source, "本体アプリ: 許可ボタンの表示")
+    check('"ja-JP recognizer"' in app_source and '"supportsOnDeviceRecognition"' in app_source,
+          "本体アプリ: ja-JP recognizer と supportsOnDeviceRecognition の表示")
+    check("DictationCapability" in kvc_source and "DictationCapability" in app_source,
+          "音声入力: 本体と拡張で同じ判定（DictationCapability）を表示")
+
+    # v0.5.0-exp1: 非公開 API・危険な延長技は拡張側に入れない（UIApplication.shared 等は拡張のコードに含めない）
+    ext_raw = "\n".join(p.read_text(encoding="utf-8") for p in sorted(ext_sources_path.glob("*.swift")))
+    ext_raw += "\n" + cap_source
+    for banned in ("UIApplication.shared", "isIdleTimerDisabled", "idleTimerDisabled",
+                   "LSApplicationWorkspace", "NSClassFromString", "<video", "createElement"):
+        check(banned not in ext_raw, f"音声入力: 拡張に禁止 API なし ({banned})")
+    # 通信 API なし
+    for token in ("URLSession", "NSURLConnection", "NSURLSession", "NWConnection",
+                  "SFSafariViewController", "XMLHttpRequest", "WebSocket", "fetch("):
+        check(token not in raw_merged, f"音声入力: 通信 API なし ({token})")
+    url_hits = re.findall(r"https?://[^\s\"')]+", raw_merged)
+    bad_urls = sorted({u for u in url_hits if not u.startswith("https://moko.invalid/")})
+    check(not bad_urls, f"音声入力: 外部実URLなし {bad_urls if bad_urls else ''}")
 
     # ワークフロー（Gate 1 のものは未変更のまま残す）
     workflow = (ROOT / ".github/workflows/build-gate1-ipa.yml").read_text(encoding="utf-8")
@@ -425,11 +513,12 @@ def check_public_safety() -> None:
         "Simeji",
         "シメジ",
     ]
-    # ネットワーク API（Gate 2 は通信ゼロが前提）
+    # ネットワーク API（Gate 2 は通信ゼロが前提。v0.5.0-exp1 の音声入力はローカルのみ）
     network_tokens = [
         "URLSession", "NSURLConnection", "NSURLSession", "CFStream",
-        "CFSocketCreate", "NWConnection", "Network.framework", "WKWebView",
+        "CFSocketCreate", "NWConnection", "Network.framework",
         "SFSafariViewController", "getaddrinfo(", "socket(",
+        "XMLHttpRequest", "WebSocket", "fetch(",
     ]
     scanned = 0
     text_suffixes = {".swift", ".yml", ".yaml", ".md", ".plist", ".entitlements",

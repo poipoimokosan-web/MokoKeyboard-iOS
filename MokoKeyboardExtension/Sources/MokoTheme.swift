@@ -62,6 +62,7 @@ enum KeyGlyph: Equatable {
     case space
     case globe
     case shift
+    case microphone
 }
 
 /// キーのアイコンを Core Graphics で描くビュー（外部画像・SF Symbols に依存しない）。
@@ -121,6 +122,8 @@ final class KeyGlyphView: UIView {
             drawGlobe(color: color)
         case .shift:
             drawShift(color: color)
+        case .microphone:
+            drawMicrophone(color: color)
         case .space:
             break
         }
@@ -233,6 +236,28 @@ final class KeyGlyphView: UIView {
             bar.lineCapStyle = .round
             bar.stroke()
         }
+    }
+
+    private func drawMicrophone(color: UIColor) {
+        color.setStroke()
+        let capsule = UIBezierPath(roundedRect: CGRect(x: 9.0, y: 2.0, width: 6.0, height: 12.0), cornerRadius: 3.0)
+        capsule.lineWidth = 1.8
+        capsule.stroke()
+        let cradle = UIBezierPath()
+        cradle.move(to: CGPoint(x: 5.0, y: 11.0))
+        cradle.addQuadCurve(to: CGPoint(x: 12.0, y: 18.5), controlPoint: CGPoint(x: 5.0, y: 18.5))
+        cradle.addQuadCurve(to: CGPoint(x: 19.0, y: 11.0), controlPoint: CGPoint(x: 19.0, y: 18.5))
+        cradle.lineWidth = 1.8
+        cradle.lineCapStyle = .round
+        cradle.stroke()
+        let stand = UIBezierPath()
+        stand.move(to: CGPoint(x: 12.0, y: 18.5))
+        stand.addLine(to: CGPoint(x: 12.0, y: 21.5))
+        stand.move(to: CGPoint(x: 8.5, y: 21.5))
+        stand.addLine(to: CGPoint(x: 15.5, y: 21.5))
+        stand.lineWidth = 1.8
+        stand.lineCapStyle = .round
+        stand.stroke()
     }
 
     private func drawSpace(in rect: CGRect, color: UIColor) {

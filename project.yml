@@ -9,7 +9,7 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "1.0.0"
+    MARKETING_VERSION: "0.5.0"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
@@ -35,6 +35,9 @@ targets:
     dependencies:
       - target: MokoKeyboardExtension
         embed: true
+      - sdk: WebKit.framework
+      - sdk: Speech.framework
+      - sdk: AVFoundation.framework
 
   MokoKeyboardExtension:
     type: app-extension
@@ -60,6 +63,10 @@ targets:
         HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/MozcBridge"
         LIBRARY_SEARCH_PATHS: "$(inherited) $(SRCROOT)/build/MozcEngine"
         OTHER_LDFLAGS: "$(inherited) -lMozcEngine -lc++ -framework CoreFoundation -framework CoreGraphics"
+    dependencies:
+      - sdk: WebKit.framework
+      - sdk: Speech.framework
+      - sdk: AVFoundation.framework
 
 schemes:
   MokoKeyboardApp:
