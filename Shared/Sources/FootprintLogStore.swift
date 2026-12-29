@@ -71,9 +71,30 @@ enum FootprintLogStore {
     // 拡張側はバックグラウンドの直列キューから記録する。
     private static var cachedLog: FootprintLog?
     private static var lastPersistAt: Date?
+    // v0.4.1: UserDefaults(suiteName:) と App Group 解決を毎回やり直さず、プロセス内で 1 つに固定する。
+    private static var cachedDefaults: (identifier: String, defaults: UserDefaults)?
+    private static var cachedResolvedIdentifier: String?
+
+    private static func resolvedIdentifier() -> String {
+        if let identifier = cachedResolvedIdentifier {
+            return identifier
+        }
+        let identifier = AppGroup.resolve().identifier
+        cachedResolvedIdentifier = identifier
+        return identifier
+    }
+
+    private static func suiteDefaults(for identifier: String) -> UserDefaults? {
+        if let cached = cachedDefaults, cached.identifier == identifier {
+            return cached.defaults
+        }
+        guard let suite = UserDefaults(suiteName: identifier) else { return nil }
+        cachedDefaults = (identifier, suite)
+        return suite
+    }
 
     private static var defaults: UserDefaults? {
-        UserDefaults(suiteName: AppGroup.resolve().identifier)
+        return suiteDefaults(for: resolvedIdentifier())
     }
 
     static func load() -> FootprintLog {
@@ -93,7 +114,11 @@ enum FootprintLogStore {
         now: Date = Date(),
         minPersistInterval: TimeInterval = 0
     ) -> SampleResult {
-        guard let defaults = defaults else {
+        // 拡張側は Entitlements から解決した App Group 識別子で書き込む。
+        let identifier = extensionInfo.groupIdentifier.isEmpty
+            ? resolvedIdentifier()
+            : extensionInfo.groupIdentifier
+        guard let defaults = suiteDefaults(for: identifier) else {
             return SampleResult(log: .empty, wrote: false)
         }
         let existing = cachedLog ?? load(from: defaults)

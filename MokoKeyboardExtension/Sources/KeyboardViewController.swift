@@ -93,6 +93,7 @@ final class KeyboardViewController: UIInputViewController {
     private var markedTextCache: String = ""
     private var renderedCandidates: [String] = []
     private var renderedPreedit: String = ""
+    private var rebuildScheduled = false
 
     // MARK: - Views
 
@@ -253,9 +254,24 @@ final class KeyboardViewController: UIInputViewController {
         ])
     }
 
+    /// キー入力のコマンドから呼ばれる再構築は次の RunLoop ターンへ回す。
+    /// 押しているキー自身の touchesBegan の途中でビューを解放せずに済み、
+    /// 連続でモードを切り替えても 1 回だけ作り直す。
+    private func scheduleRebuildKeyboard() {
+        guard !rebuildScheduled else { return }
+        rebuildScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.rebuildScheduled = false
+            self.rebuildKeyboard()
+        }
+    }
+
     private func rebuildKeyboard() {
         let upper = shiftState.shifted && !isJapanese
         let gridRows = KeyboardLayouts.rows(for: inputMode, japanese: isJapanese, upper: upper)
+        // 旧キーを先に外して解放してから新キーを作る（モード切替時の瞬間ピークを下げる）。
+        keyGridView.setRows([])
         keyViews.removeAll()
         var rows: [KeyGridView.Row] = []
         for gridRow in gridRows {
@@ -633,8 +649,10 @@ final class KeyboardViewController: UIInputViewController {
         insertCommittedText(outcome.text)
         if outcome.hasRemaining {
             // 残りの composing は Mozc のコンテキストにそのまま残っている。
+            // ブリッジは最大 30 件返すので、候補バーは通常時と同じ 16 件に絞る
+            // （候補チップのプールが増え続けないようにする）。
             composingText = outcome.remainingPreedit
-            candidates = outcome.remainingCandidates
+            candidates = Array(outcome.remainingCandidates.prefix(Int(Self.candidateLimit)))
             setMarkedInDocument(composingText)
             renderCandidates()
         } else {
@@ -645,7 +663,7 @@ final class KeyboardViewController: UIInputViewController {
     private func setMode(_ mode: KeyboardMode) {
         guard mode != inputMode else { return }
         inputMode = mode
-        rebuildKeyboard()
+        scheduleRebuildKeyboard()
     }
 
     /// Android switchLanguage: 変換中を確定して言語を切り替え、QWERTY に戻る。
@@ -657,7 +675,7 @@ final class KeyboardViewController: UIInputViewController {
         isJapanese = wantedJapanese
         inputMode = .qwerty
         mozc.reset()
-        rebuildKeyboard()
+        scheduleRebuildKeyboard()
     }
 
     /// Android returnLanguage: 言語が違えば切り替え、同じなら QWERTY に戻すだけ。
@@ -668,7 +686,7 @@ final class KeyboardViewController: UIInputViewController {
         }
         inputMode = .qwerty
         shiftState.reset()
-        rebuildKeyboard()
+        scheduleRebuildKeyboard()
     }
 
     private func updateShiftAppearance() {

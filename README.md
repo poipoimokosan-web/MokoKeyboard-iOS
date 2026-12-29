@@ -1,4 +1,4 @@
-# MokoKeyboard iOS 試作・関門3b + v0.4（Android 版と同じ QWERTY 配列・さくらテーマ）
+# MokoKeyboard iOS 試作・関門3b + v0.4.1（Android 版と同じ QWERTY 配列・さくらテーマ）
 
 MokoKeyboard の iPhone 版・最小試作のうち、**関門3b（Android 版 MokoKeyboard v0.9.30 と同じ配列・操作）** を実装したリポジトリです。
 関門2でリンクした Mozc（`libMozcEngine.a` + `mozc.data`）を使い、Android 版と同じ **QWERTY / SYMBOLS / NUMERIC の 3 モード** の日本語キーボードにしています。
@@ -12,6 +12,14 @@ MokoKeyboard の iPhone 版・最小試作のうち、**関門3b（Android 版 M
 - **見た目（Android SAKURA テーマ）**: 淡いパステルピンクのグラデーション背景、ミルキーホワイトの角丸キー＋ローズピンクの枠線とリップ、深みのあるプラム色の文字、コード描画のピンクアイコン（⌫ ← → ↵ ␣ 🌐 ⇧）、`あA` の 2 色表示。外部画像・外部フォント・SF Symbols は使わない。
 - **押し心地**: 押し下げは即座に淡いローズピンクへ沈み、`UIImpactFeedbackGenerator`（light）で軽く触覚を返す。
 - **候補バー**: 半透明のミルキーピンク帯に丸みのある候補チップ（先頭候補はピンク強調）。最上部のメモリ表示は 8.5pt の淡い 1 行。
+
+## v0.4.1: 取りこぼし解消とメモリ軽量化
+
+- **取りこぼし解消（`KeyGridView.hitTest`）**: キー間の 4pt 隙間・行端・画面端の余白（左右・下 4pt、上 2pt）をタップしても、最寄りのキーへ吸いつけて必ず反応する。候補バーなどグリッド外のタッチは `point(inside:)` で奪わない。
+- **タッチ処理の堅牢化（`FlickKeyView`）**: `isMultipleTouchEnabled = false` / `isExclusiveTouch = false` を明示。新しいタッチが来たら前の `activeTouch` が残っていても必ず受け付け、`touchesEnded` / `touchesCancelled` で確実にクリアする。触覚（`UIImpactFeedbackGenerator`）は入力コマンドの実行後に返す。
+- **キーあたりのメモリ削減**: フローティングプレビュー＋影はフリックを持つ NUMERIC の 3 キーだけに遅延生成（影は `shadowPath` 固定でオフスクリーン計算なし）。選択ハプティクスは static 共有 1 個。中央ラベル・コード描画アイコンも必要な面だけ生成。リップの角丸は通常円弧に。
+- **モード切替時の瞬間ピーク対策**: 再構築は次の RunLoop ターンへ回し、旧キーを先に解放してから新キーを作る。複数文節の残り候補も 16 件に制限し、候補チップのプールを増やさない。
+- **App Group 記録の簡素化（`FootprintLogStore`）**: `UserDefaults(suiteName:)` と App Group 解決をプロセス内でキャッシュし、拡張側の解決済み識別子で書き込む。
 
 
 > このリポジトリは当面 **公開（public）** で運用します（GitHub Actions の macOS ランナーを無料枠で回すため）。

@@ -221,6 +221,45 @@ def check_swift() -> None:
           "v0.4: 外部フォント・外部画像・SF Symbols に依存しない")
     check(".ttf" not in raw_merged and ".otf" not in raw_merged, "v0.4: フォントファイルを追加しない")
 
+    # v0.4.1: 取りこぼし解消（隙間・余白を最寄りキーへ吸いつける hitTest）とメモリ軽量化
+    ext_sources_path = ROOT / "MokoKeyboardExtension" / "Sources"
+    key_grid_source = (ext_sources_path / "KeyGridView.swift").read_text(encoding="utf-8")
+    flick_source = (ext_sources_path / "FlickKeyView.swift").read_text(encoding="utf-8")
+    store_source = (ROOT / "Shared/Sources/FootprintLogStore.swift").read_text(encoding="utf-8")
+    check("override func hitTest(_ point: CGPoint" in key_grid_source,
+          "v0.4.1: KeyGridView.hitTest でキー間の隙間・余白を最寄りキーへ吸いつける")
+    check("override func point(inside point: CGPoint" in key_grid_source,
+          "v0.4.1: KeyGridView.point(inside:) でグリッド外（候補バー等）のタッチは奪わない")
+    check("nearestKey(to:" in key_grid_source, "v0.4.1: KeyGridView 最寄りキーのスナップ")
+    check("isMultipleTouchEnabled = false" in merged and "isExclusiveTouch = false" in merged,
+          "v0.4.1: FlickKeyView のマルチタッチ設定を明示（1 キー 1 タッチ・他キーをブロックしない）")
+    check("static let selectionFeedback = UISelectionFeedbackGenerator()" in raw_merged,
+          "v0.4.1: 選択ハプティクスは static 共有 1 個")
+    check(raw_merged.count("UISelectionFeedbackGenerator()") == 1,
+          "v0.4.1: UISelectionFeedbackGenerator の生成は 1 か所だけ（キーごとに作らない）")
+    check("private var previewView: UIView?" in raw_merged and "private var previewLabel: UILabel?" in raw_merged,
+          "v0.4.1: フローティングプレビューは optional（フリック 3 キーだけ遅延生成）")
+    check("if spec.hasFlicks {" in flick_source and "previewView = preview" in flick_source,
+          "v0.4.1: previewView は spec.hasFlicks のときだけ生成")
+    check("shadowPath" in flick_source, "v0.4.1: プレビューの影は shadowPath 固定でオフスクリーン計算を避ける")
+    check("private var glyphView: KeyGlyphView?" in raw_merged and "private var centerLabel: UILabel?" in raw_merged,
+          "v0.4.1: グリフ・ラベルも必要な面だけ生成")
+    check("private func fireKeyFeedback()" in merged and "fireKeyFeedback()" in flick_source,
+          "v0.4.1: 触覚は入力コマンドの実行後（fireKeyFeedback）に返す")
+    check("if activeTouch != nil {\n            endTouch()\n        }\n        activeTouch = touch" in flick_source,
+          "v0.4.1: 新しいタッチは前の activeTouch が残っていても受け付ける")
+    check("touchesCancelled" in flick_source and "// キャンセル時は押下状態を必ずクリア" in flick_source,
+          "v0.4.1: touchesCancelled で押下状態を確実にクリア")
+    check("scheduleRebuildKeyboard()" in merged and "rebuildScheduled" in merged,
+          "v0.4.1: モード切替の再構築は次の RunLoop ターンへ（押下中キーの解放と瞬間ピーク対策）")
+    check("keyGridView.setRows([])" in merged, "v0.4.1: 再構築前に旧キーを先に解放")
+    check("Array(outcome.remainingCandidates.prefix(Int(Self.candidateLimit)))" in raw_merged,
+          "v0.4.1: 複数文節の残り候補も 16 件に制限（候補チップのプールを増やさない）")
+    check("cachedDefaults" in store_source and "resolvedIdentifier()" in store_source,
+          "v0.4.1: FootprintLogStore は UserDefaults(suiteName:) / App Group 解決をプロセス内でキャッシュ")
+    check("extensionInfo.groupIdentifier.isEmpty" in store_source,
+          "v0.4.1: recordSample は拡張側の解決済み App Group 識別子を使う")
+
     # Gate 3b: モードは Android と同じ QWERTY / SYMBOLS / NUMERIC
     check("enum KeyboardMode" in merged, "モード定義 KeyboardMode")
     for mode_case in ("case qwerty", "case symbols", "case numeric"):
