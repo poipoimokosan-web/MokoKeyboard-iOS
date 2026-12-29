@@ -41,7 +41,7 @@ final class KeyGridView: UIView {
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         // 候補バーなどグリッド外（拡張した余白の範囲外）のタッチは奪わない。
-        guard point(inside: point, with: event) else { return nil }
+        guard self.point(inside: point, with: event) else { return nil }
         guard !rows.isEmpty else { return nil }
 
         // 1. 直接キーの上ならそのキー。
