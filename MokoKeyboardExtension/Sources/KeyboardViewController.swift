@@ -11,6 +11,9 @@ import UIKit
 /// - v0.4: 見た目は Android の SAKURA テーマ（淡いパステルピンクのグラデーション・ミルキーホワイトのキー・
 ///   ローズピンクのコード描画アイコン）。応答は候補チップの再利用・候補描画の差分更新・
 ///   メモリ計測のバックグラウンド化と書き込み間引きで速くしている。
+/// - v0.6.1: PC(QWERTY) 上段の数字キーは .insert で直接挿入。候補バーの下に 1 行ツールバー
+///   （📅 日時 / 📋 貼付 / 📝 定型文 / 😊 絵文字・顔文字・記号）を追加。パネルは押下時だけ生成し、
+///   閉じたら破棄する（待機中のメモリを増やし続けない）。
 final class KeyboardViewController: UIInputViewController {
     // MARK: - Constants
 
@@ -95,6 +98,41 @@ final class KeyboardViewController: UIInputViewController {
     private var renderedPreedit: String = ""
     private var rebuildScheduled = false
 
+    // MARK: - v0.6.1: ツールバー（日付・時刻 / 貼り付け / 定型文 / 絵文字・顔文字・記号）
+
+    private enum ToolbarPanelKind {
+        case dateTime
+        case phrases
+        case characters
+    }
+
+    /// 顔文字（テキストのみ・外部フォント不使用）。
+    private static let kaomojiList: [String] = [
+        "(*^^*)", "(^^)/", "m(_ _)m", "(´・ω・`)", "(>_<)", "(^o^)",
+        "(T_T)", "(*´ω`*)", "＼(^o^)／", "(・ω・)", "(｡･ω･｡)", "(°▽°)",
+        "( ;∀;)", "(*^-^*)", "_(:3」∠)_", "(￣▽￣)"
+    ]
+    /// 絵文字（システムの絵文字フォントのみ・画像なし）。
+    private static let emojiList: [String] = [
+        "😊", "😆", "😍", "🥺", "😭", "😢", "🤔", "😴",
+        "👍", "👌", "🙏", "💪", "❤️", "💕", "✨", "🎉",
+        "🌸", "🍓", "🍡", "🎀", "☀️", "🌙", "⭐️", "💡"
+    ]
+    /// よく使う記号。
+    private static let symbolList: [String] = [
+        "。", "、", "「", "」", "『", "』", "（", "）", "【", "】",
+        "・", "ー", "〜", "…", "※", "→", "←", "↑", "↓",
+        "★", "☆", "♡", "♥", "♪", "￥", "％", "＃", "＆", "＠", "〒"
+    ]
+
+    private let toolbarStack = UIStackView()
+    private var toolbarButtons: [UIButton] = []
+    private var activePanelKind: ToolbarPanelKind?
+    private var panelView: UIView?
+    private var characterTab: Int = 0
+    private var toastView: UIView?
+    private var toastDismissWork: DispatchWorkItem?
+
     // MARK: - Views
 
     private let backgroundGradient = CAGradientLayer()
@@ -122,6 +160,7 @@ final class KeyboardViewController: UIInputViewController {
         super.viewDidLoad()
         overrideUserInterfaceStyle = .light
         configureLayout()
+        configureToolbar()
         configureDictation()
         rebuildKeyboard()
         agResolution = AppGroup.resolve()
@@ -141,6 +180,9 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillDisappear(animated)
         // 画面非表示は即座に音声入力を止めて音声用の Web ビューを破棄する（通常キー入力に持ち越さない）。
         dictation.cancel()
+        // v0.6.1: ツールバーのパネル・案内表示も破棄する。
+        closePanel()
+        hideToast()
         stopRefreshTimer()
         // 消える前に最新値を 1 回だけ確実に書き込む。
         refreshMemory(isLaunch: false, forcePersist: true)
@@ -152,6 +194,9 @@ final class KeyboardViewController: UIInputViewController {
         super.didReceiveMemoryWarning()
         // v0.6.0: メモリ警告時は待機中の音声用 Web ビューも含めて完全破棄する。
         dictation.cancel()
+        // v0.6.1: 開いているツールバーのパネル・案内表示も破棄する。
+        closePanel()
+        hideToast()
     }
 
     override func viewDidLayoutSubviews() {
@@ -236,10 +281,11 @@ final class KeyboardViewController: UIInputViewController {
         candidateBar.addSubview(candidateScroll)
         candidateBar.addSubview(dictationMicButton)
         dictationMicButton.addSubview(dictationMicGlyph)
+        view.addSubview(toolbarStack)
         view.addSubview(keyGridView)
 
-        // 数字列を含む 5 行 + 候補バーが収まる高さ（SE2 実機で確認する目安）。
-        let heightConstraint = view.heightAnchor.constraint(equalToConstant: 300)
+        // 数字列を含む 5 行 + ツールバー 1 行 + 候補バーが収まる高さ（SE2 実機で確認する目安）。
+        let heightConstraint = view.heightAnchor.constraint(equalToConstant: 330)
         heightConstraint.priority = .defaultHigh
         heightConstraint.isActive = true
 
@@ -294,7 +340,12 @@ final class KeyboardViewController: UIInputViewController {
             candidateStack.trailingAnchor.constraint(equalTo: candidateScroll.contentLayoutGuide.trailingAnchor),
             candidateStack.heightAnchor.constraint(equalTo: candidateScroll.frameLayoutGuide.heightAnchor),
 
-            keyGridView.topAnchor.constraint(equalTo: candidateBar.bottomAnchor, constant: 3),
+            toolbarStack.topAnchor.constraint(equalTo: candidateBar.bottomAnchor, constant: 3),
+            toolbarStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 5),
+            toolbarStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -5),
+            toolbarStack.heightAnchor.constraint(equalToConstant: 26),
+
+            keyGridView.topAnchor.constraint(equalTo: toolbarStack.bottomAnchor, constant: 3),
             keyGridView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
             keyGridView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
             keyGridView.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -4)
@@ -451,7 +502,7 @@ final class KeyboardViewController: UIInputViewController {
             let snapshot = DictationCapability.snapshot()
             let guide = DictationCapability.compactGuide(for: snapshot)
             let blocking = DictationCapability.blockingReason(for: snapshot)
-            let summary = blocking.map { "利用不可（\($0)）" } ?? "待機（v0.6.0・オンデバイス対応）"
+            let summary = blocking.map { "利用不可（\($0)）" } ?? "待機（v0.6.1・オンデバイス対応）"
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.dictationCapabilityChecked = true
@@ -504,7 +555,7 @@ final class KeyboardViewController: UIInputViewController {
             if dictationCapabilityChecked {
                 let snapshot = DictationCapability.snapshot()
                 if DictationCapability.blockingReason(for: snapshot) == nil {
-                    dictationStatusSummary = "待機（v0.6.0・オンデバイス対応）"
+                    dictationStatusSummary = "待機（v0.6.1・オンデバイス対応）"
                 } else {
                     dictationStatusSummary = "利用不可（\(DictationCapability.blockingReason(for: snapshot) ?? "不明")）"
                 }
@@ -570,6 +621,422 @@ final class KeyboardViewController: UIInputViewController {
             textDocumentProxy.insertText(String(newChars[common...]))
         }
         dictationInsertedText = text
+    }
+
+    // MARK: - v0.6.1: ツールバー本体・パネル・案内表示
+
+    private func configureToolbar() {
+        toolbarStack.translatesAutoresizingMaskIntoConstraints = false
+        toolbarStack.axis = .horizontal
+        toolbarStack.alignment = .fill
+        toolbarStack.distribution = .fillEqually
+        toolbarStack.spacing = 4
+        toolbarStack.isLayoutMarginsRelativeArrangement = true
+        toolbarStack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 2, leading: 3, bottom: 2, trailing: 3)
+        toolbarStack.backgroundColor = MokoTheme.toolbarBackground
+        toolbarStack.layer.cornerRadius = 10
+        toolbarStack.layer.cornerCurve = .continuous
+        toolbarStack.layer.borderWidth = 0.8
+        toolbarStack.layer.borderColor = MokoTheme.toolbarBorder.cgColor
+
+        let titles = ["📅 日時", "📋 貼付", "📝 定型文", "😊 絵文字"]
+        for (index, title) in titles.enumerated() {
+            let button = UIButton(type: .custom)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.setTitle(title, for: .normal)
+            button.setTitleColor(MokoTheme.ink, for: .normal)
+            button.titleLabel?.font = .systemFont(ofSize: 11.5, weight: .semibold)
+            button.titleLabel?.adjustsFontSizeToFitWidth = true
+            button.titleLabel?.minimumScaleFactor = 0.7
+            button.backgroundColor = MokoTheme.toolbarButtonFace
+            button.layer.cornerRadius = 7
+            button.layer.cornerCurve = .continuous
+            button.layer.borderWidth = 0.8
+            button.layer.borderColor = MokoTheme.toolbarButtonBorder.cgColor
+            button.tag = index
+            button.addTarget(self, action: #selector(tapToolbarButton(_:)), for: .touchUpInside)
+            toolbarButtons.append(button)
+            toolbarStack.addArrangedSubview(button)
+        }
+    }
+
+    @objc private func tapToolbarButton(_ sender: UIButton) {
+        if dictation.isActive {
+            dictation.cancel()
+        }
+        switch sender.tag {
+        case 0:
+            togglePanel(.dateTime)
+        case 1:
+            performPaste()
+        case 2:
+            togglePanel(.phrases)
+        default:
+            togglePanel(.characters)
+        }
+    }
+
+    private func updateToolbarSelection() {
+        let selectedTag: Int
+        switch activePanelKind {
+        case .some(.dateTime):
+            selectedTag = 0
+        case .some(.phrases):
+            selectedTag = 2
+        case .some(.characters):
+            selectedTag = 3
+        case .none:
+            selectedTag = -1
+        }
+        for button in toolbarButtons {
+            let selected = button.tag == selectedTag
+            button.backgroundColor = selected ? MokoTheme.toggledFace : MokoTheme.toolbarButtonFace
+            button.layer.borderColor = (selected ? MokoTheme.toggledBorder : MokoTheme.toolbarButtonBorder).cgColor
+        }
+    }
+
+    private func togglePanel(_ kind: ToolbarPanelKind) {
+        if activePanelKind == kind {
+            closePanel()
+            return
+        }
+        openPanel(kind)
+    }
+
+    /// パネルは押したときだけ生成し、閉じたら破棄する（待機中のメモリを増やさない）。
+    private func openPanel(_ kind: ToolbarPanelKind) {
+        closePanel()
+        activePanelKind = kind
+        updateToolbarSelection()
+        let panel = buildPanel(for: kind)
+        panelView = panel
+        view.addSubview(panel)
+        NSLayoutConstraint.activate([
+            panel.topAnchor.constraint(equalTo: keyGridView.topAnchor),
+            panel.leadingAnchor.constraint(equalTo: keyGridView.leadingAnchor),
+            panel.trailingAnchor.constraint(equalTo: keyGridView.trailingAnchor),
+            panel.bottomAnchor.constraint(equalTo: keyGridView.bottomAnchor)
+        ])
+    }
+
+    private func closePanel() {
+        panelView?.removeFromSuperview()
+        panelView = nil
+        if activePanelKind != nil {
+            activePanelKind = nil
+            updateToolbarSelection()
+        }
+    }
+
+    private func panelTitle(for kind: ToolbarPanelKind) -> String {
+        switch kind {
+        case .dateTime:
+            return "日付・時刻を入力"
+        case .phrases:
+            return "定型文（本体アプリで編集）"
+        case .characters:
+            return "絵文字・記号"
+        }
+    }
+
+    private func buildPanel(for kind: ToolbarPanelKind) -> UIView {
+        let panel = UIView()
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        panel.backgroundColor = MokoTheme.panelBackground
+        panel.layer.cornerRadius = 12
+        panel.layer.cornerCurve = .continuous
+        panel.layer.borderWidth = 0.9
+        panel.layer.borderColor = MokoTheme.panelBorder.cgColor
+        panel.clipsToBounds = true
+
+        let header = UIStackView()
+        header.translatesAutoresizingMaskIntoConstraints = false
+        header.axis = .horizontal
+        header.alignment = .center
+        header.spacing = 4
+
+        let titleLabel = UILabel()
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = .systemFont(ofSize: 11.5, weight: .bold)
+        titleLabel.textColor = MokoTheme.ink
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.text = panelTitle(for: kind)
+        titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        header.addArrangedSubview(titleLabel)
+
+        if kind == .characters {
+            for (tabIndex, tabTitle) in ["顔文字", "絵文字", "記号"].enumerated() {
+                let tab = UIButton(type: .custom)
+                tab.translatesAutoresizingMaskIntoConstraints = false
+                tab.setTitle(tabTitle, for: .normal)
+                tab.setTitleColor(MokoTheme.ink, for: .normal)
+                tab.titleLabel?.font = .systemFont(ofSize: 10.5, weight: .semibold)
+                tab.backgroundColor = tabIndex == characterTab ? MokoTheme.toggledFace : MokoTheme.toolbarButtonFace
+                tab.layer.cornerRadius = 6
+                tab.layer.borderWidth = 0.8
+                tab.layer.borderColor = (tabIndex == characterTab ? MokoTheme.toggledBorder : MokoTheme.toolbarButtonBorder).cgColor
+                tab.tag = tabIndex
+                tab.widthAnchor.constraint(equalToConstant: 40).isActive = true
+                tab.heightAnchor.constraint(equalToConstant: 20).isActive = true
+                tab.addTarget(self, action: #selector(tapCharacterTab(_:)), for: .touchUpInside)
+                header.addArrangedSubview(tab)
+            }
+        }
+
+        let closeButton = UIButton(type: .custom)
+        closeButton.translatesAutoresizingMaskIntoConstraints = false
+        closeButton.setTitle("✕ 閉じる", for: .normal)
+        closeButton.setTitleColor(MokoTheme.ink, for: .normal)
+        closeButton.titleLabel?.font = .systemFont(ofSize: 10.5, weight: .semibold)
+        closeButton.backgroundColor = MokoTheme.toolbarButtonFace
+        closeButton.layer.cornerRadius = 6
+        closeButton.layer.borderWidth = 0.8
+        closeButton.layer.borderColor = MokoTheme.toolbarButtonBorder.cgColor
+        closeButton.widthAnchor.constraint(equalToConstant: 50).isActive = true
+        closeButton.heightAnchor.constraint(equalToConstant: 20).isActive = true
+        closeButton.addTarget(self, action: #selector(tapPanelClose), for: .touchUpInside)
+        header.addArrangedSubview(closeButton)
+        panel.addSubview(header)
+
+        let body = buildPanelBody(for: kind)
+        body.translatesAutoresizingMaskIntoConstraints = false
+        panel.addSubview(body)
+
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: panel.topAnchor, constant: 4),
+            header.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 8),
+            header.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -6),
+            header.heightAnchor.constraint(equalToConstant: 22),
+
+            body.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 3),
+            body.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 6),
+            body.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -6),
+            body.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -5)
+        ])
+        return panel
+    }
+
+    private func buildPanelBody(for kind: ToolbarPanelKind) -> UIView {
+        switch kind {
+        case .dateTime:
+            return buildDateTimeBody()
+        case .phrases:
+            return buildPhrasesBody()
+        case .characters:
+            return buildCharactersBody()
+        }
+    }
+
+    /// 日付・時刻（YYYY/MM/DD・HH:mm・YYYY/MM/DD HH:mm）を開いた時点の現在時刻で作る。
+    private func buildDateTimeBody() -> UIView {
+        let now = Date()
+        let dateFormatter = DateFormatter()
+        dateFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dateFormatter.calendar = Calendar(identifier: .gregorian)
+        dateFormatter.dateFormat = "yyyy/MM/dd"
+        let timeFormatter = DateFormatter()
+        timeFormatter.locale = Locale(identifier: "en_US_POSIX")
+        timeFormatter.calendar = Calendar(identifier: .gregorian)
+        timeFormatter.dateFormat = "HH:mm"
+        let dateTimeFormatter = DateFormatter()
+        dateTimeFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dateTimeFormatter.calendar = Calendar(identifier: .gregorian)
+        dateTimeFormatter.dateFormat = "yyyy/MM/dd HH:mm"
+        let items = [
+            dateFormatter.string(from: now),
+            timeFormatter.string(from: now),
+            dateTimeFormatter.string(from: now)
+        ]
+        let stack = UIStackView()
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        stack.spacing = 5
+        stack.distribution = .fillEqually
+        for item in items {
+            stack.addArrangedSubview(makeItemButton(title: item, fontSize: 19, height: nil, action: #selector(tapPanelItem(_:))))
+        }
+        return stack
+    }
+
+    /// 定型文（本体アプリで登録・編集。App Group 経由で共有）。
+    private func buildPhrasesBody() -> UIView {
+        let phrases = QuickPhraseStore.load(resolution: agResolution)
+        if phrases.isEmpty {
+            let label = UILabel()
+            label.translatesAutoresizingMaskIntoConstraints = false
+            label.font = .systemFont(ofSize: 12, weight: .medium)
+            label.textColor = MokoTheme.inkSoft
+            label.numberOfLines = 2
+            label.textAlignment = .center
+            label.text = "定型文がまだありません。\n本体アプリの「定型文」で登録・編集できます。"
+            return label
+        }
+        let (scroll, stack) = makeScrollStack()
+        for phrase in phrases {
+            stack.addArrangedSubview(makeItemButton(title: phrase, fontSize: 14, height: 30, action: #selector(tapPanelItem(_:))))
+        }
+        return scroll
+    }
+
+    /// 絵文字・顔文字・記号（タブ切替）。外部フォント・画像は使わない。
+    private func buildCharactersBody() -> UIView {
+        let (scroll, stack) = makeScrollStack()
+        switch characterTab {
+        case 1:
+            addGrid(items: Self.emojiList, columns: 6, fontSize: 20, rowHeight: 32, to: stack)
+        case 2:
+            addGrid(items: Self.symbolList, columns: 6, fontSize: 17, rowHeight: 30, to: stack)
+        default:
+            addGrid(items: Self.kaomojiList, columns: 3, fontSize: 13, rowHeight: 32, to: stack)
+        }
+        return scroll
+    }
+
+    private func makeScrollStack() -> (UIScrollView, UIStackView) {
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.showsVerticalScrollIndicator = true
+        scroll.alwaysBounceVertical = false
+        scroll.delaysContentTouches = false
+        let stack = UIStackView()
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        stack.spacing = 4
+        stack.alignment = .fill
+        scroll.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 2),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 2),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -2),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -2),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -4)
+        ])
+        return (scroll, stack)
+    }
+
+    private func addGrid(items: [String], columns: Int, fontSize: CGFloat, rowHeight: CGFloat, to stack: UIStackView) {
+        var index = 0
+        while index < items.count {
+            let end = min(index + columns, items.count)
+            let row = UIStackView()
+            row.translatesAutoresizingMaskIntoConstraints = false
+            row.axis = .horizontal
+            row.spacing = 4
+            row.alignment = .fill
+            row.distribution = .fillEqually
+            for item in items[index..<end] {
+                row.addArrangedSubview(makeItemButton(title: item, fontSize: fontSize, height: rowHeight, action: #selector(tapPanelItem(_:))))
+            }
+            for _ in end..<(index + columns) {
+                let spacer = UIView()
+                spacer.translatesAutoresizingMaskIntoConstraints = false
+                row.addArrangedSubview(spacer)
+            }
+            stack.addArrangedSubview(row)
+            index = end
+        }
+    }
+
+    private func makeItemButton(title: String, fontSize: CGFloat, height: CGFloat?, action: Selector) -> UIButton {
+        let button = UIButton(type: .custom)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.setTitle(title, for: .normal)
+        button.setTitleColor(MokoTheme.ink, for: .normal)
+        button.titleLabel?.font = .systemFont(ofSize: fontSize, weight: .medium)
+        button.titleLabel?.adjustsFontSizeToFitWidth = true
+        button.titleLabel?.minimumScaleFactor = 0.5
+        button.titleLabel?.lineBreakMode = .byTruncatingTail
+        button.backgroundColor = MokoTheme.textKeyFace
+        button.layer.cornerRadius = 8
+        button.layer.cornerCurve = .continuous
+        button.layer.borderWidth = 0.8
+        button.layer.borderColor = MokoTheme.textKeyBorder.cgColor
+        button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
+        if let height = height {
+            button.heightAnchor.constraint(equalToConstant: height).isActive = true
+        }
+        button.addTarget(self, action: action, for: .touchUpInside)
+        return button
+    }
+
+    @objc private func tapPanelItem(_ sender: UIButton) {
+        insertFromToolbar(sender.title(for: .normal) ?? "")
+    }
+
+    @objc private func tapPanelClose() {
+        closePanel()
+    }
+
+    @objc private func tapCharacterTab(_ sender: UIButton) {
+        guard sender.tag != characterTab else { return }
+        characterTab = sender.tag
+        openPanel(.characters)
+    }
+
+    /// ツールバー・パネルからの文字入力。変換中なら確定してから直接挿入し、パネルを閉じる。
+    private func insertFromToolbar(_ text: String) {
+        guard !text.isEmpty else { return }
+        closePanel()
+        handle(.insert(text))
+    }
+
+    /// 📋 貼り付け: クリップボードの現在の文字列 1 件をそのまま挿入する（フルアクセス有効時）。
+    private func performPaste() {
+        closePanel()
+        if dictation.isActive {
+            dictation.cancel()
+        }
+        let pasted = UIPasteboard.general.string ?? ""
+        guard !pasted.isEmpty else {
+            showToast("クリップボードに文字がありません")
+            return
+        }
+        handle(.insert(pasted))
+    }
+
+    /// 小さな案内表示（1.8 秒で自動的に消して破棄する）。
+    private func showToast(_ message: String) {
+        hideToast()
+        let container = UIView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        container.backgroundColor = MokoTheme.toastBackground
+        container.layer.cornerRadius = 10
+        container.layer.cornerCurve = .continuous
+        container.layer.borderWidth = 0.8
+        container.layer.borderColor = MokoTheme.toastBorder.cgColor
+        container.isUserInteractionEnabled = false
+        let label = UILabel()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        label.textColor = MokoTheme.ink
+        label.textAlignment = .center
+        label.numberOfLines = 2
+        label.text = message
+        container.addSubview(label)
+        view.addSubview(container)
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: container.topAnchor, constant: 6),
+            label.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6),
+            label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
+            label.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            container.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            container.topAnchor.constraint(equalTo: toolbarStack.bottomAnchor, constant: 8),
+            container.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -24)
+        ])
+        toastView = container
+        let work = DispatchWorkItem { [weak self] in
+            self?.hideToast()
+        }
+        toastDismissWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: work)
+    }
+
+    private func hideToast() {
+        toastDismissWork?.cancel()
+        toastDismissWork = nil
+        toastView?.removeFromSuperview()
+        toastView = nil
     }
 
     // MARK: - Candidate bar

@@ -147,8 +147,10 @@ enum KeyboardLayouts {
         return KeySpec(title: symbol, command: .insert(symbol), style: .text, titleSize: size)
     }
 
+    /// v0.6.1: PC(QWERTY) 上段の数字 1〜0 も記号・数字キーと同じ .insert 経路にする。
+    /// 日本語入力中でも変換中があれば確定して半角数字を確実に直接挿入する。
     private static func digitSpecs(size: CGFloat) -> [KeySpec] {
-        return digitTitles.map { KeySpec(title: $0, command: .type($0), style: .text, titleSize: size) }
+        return digitTitles.map { KeySpec(title: $0, command: .insert($0), style: .text, titleSize: size) }
     }
 
     // MARK: - QWERTY（Android KeyboardMode.QWERTY）

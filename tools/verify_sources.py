@@ -21,7 +21,7 @@ EXT_BUNDLE_ID = "jp.moko.keyboard.ios.keyboard"
 APP_GROUP = "group.jp.moko.keyboard.ios"
 DEPLOYMENT_TARGET = "16.0"
 MOZC_COMMIT = "ddd9730b068387631e3b4d212314ef0ed93befe0"
-VERSION_LABEL = "v0.6.0"
+VERSION_LABEL = "v0.6.1"
 
 errors: list[str] = []
 notes: list[str] = []
@@ -130,7 +130,7 @@ def check_project_yml() -> None:
     check("-lc++" in text and "-framework CoreFoundation" in text,
           "project.yml: OTHER_LDFLAGS に -lc++ / CoreFoundation")
     # v0.5.0-exp1: 音声入力の実験（WebKit / Speech / AVFoundation）とバージョン
-    check('MARKETING_VERSION: "0.6.0"' in lines, "project.yml: MARKETING_VERSION = 0.6.0")
+    check('MARKETING_VERSION: "0.6.1"' in lines, "project.yml: MARKETING_VERSION = 0.6.1")
     for framework in ("WebKit.framework", "Speech.framework", "AVFoundation.framework"):
         check(
             text.count(f"- sdk: {framework}") == 2,
@@ -143,6 +143,8 @@ def check_project_yml() -> None:
         check((ext_sources / name).is_file(), f"拡張ソース: {name} が存在")
     check((ROOT / "Shared" / "Sources" / "DictationCapability.swift").is_file(),
           "共有ソース: DictationCapability.swift が存在")
+    check((ROOT / "Shared" / "Sources" / "QuickPhraseStore.swift").is_file(),
+          "共有ソース: QuickPhraseStore.swift が存在（v0.6.1 定型文）")
 
 
 def strip_c_like(source: str) -> str:
@@ -432,8 +434,75 @@ def check_swift() -> None:
           "v0.6.0: 待機時の案内は「音声: 待機（オンデバイス対応）」")
     check("result.isFinal" in dict_stripped and "finishRecognition()" in dict_stripped,
           "v0.6.0: result.isFinal で即座に確定・idle へ戻す")
-    check("v0.6.0" in app_source and "v0.6.0" in cap_source and "v0.6.0" in kvc_source,
-          "v0.6.0: 本体・共有・拡張の表記が v0.6.0")
+    check("v0.6.1" in app_source and "v0.6.1" in cap_source and "v0.6.1" in kvc_source,
+          "v0.6.1: 本体・共有・拡張の表記が v0.6.1")
+
+    # v0.6.1 ①: PC(QWERTY) 上段の数字キー 1〜9・0 を .insert で直接挿入
+    check("return digitTitles.map { KeySpec(title: $0, command: .insert($0), style: .text, titleSize: size) }" in layout_source,
+          "v0.6.1: digitSpecs は .insert($0)（QWERTY 上段 1〜0 も変換中は確定してから直接挿入）")
+    check("command: .type($0)" not in layout_source, "v0.6.1: 数字キーに .type($0) が残っていない")
+    check("KeySpec(title: $0, command: .insert($0)" in layout_source, "v0.6.1: digitTitles の .insert 経路")
+
+    # v0.6.1 ②: ツールバー 4 ボタン（日時 / 貼付 / 定型文 / 絵文字・顔文字・記号）
+    phrase_store = (ROOT / "Shared/Sources/QuickPhraseStore.swift").read_text(encoding="utf-8")
+    phrase_stripped = strip_c_like(phrase_store)
+    check("enum QuickPhraseStore" in phrase_stripped, "v0.6.1: QuickPhraseStore（定型文の App Group 共有）")
+    check('static let defaultsKey = "quickPhrases.v1"' in phrase_store, "v0.6.1: 定型文の保存キー quickPhrases.v1")
+    check("static let maxPhraseCount = 30" in phrase_store and "static let maxPhraseLength = 200" in phrase_store,
+          "v0.6.1: 定型文の上限 30 件・200 文字")
+    check("UserDefaults(suiteName: resolution.identifier)" in phrase_store
+          and "JSONEncoder" in phrase_store and "JSONDecoder" in phrase_store,
+          "v0.6.1: 定型文は App Group の UserDefaults に JSON で保存")
+    check("static func sanitize(" in phrase_stripped, "v0.6.1: 定型文の空行除去・上限の sanitize")
+    check("QuickPhraseStore.load(resolution: agResolution)" in kvc_source,
+          "v0.6.1: キーボード側は開いたときに定型文を読み込む")
+    check("QuickPhraseStore.load(resolution: resolution)" in app_source
+          and "QuickPhraseStore.save(quickPhrases, resolution: resolution)" in app_source,
+          "v0.6.1: 本体アプリで定型文を読み書き")
+    check("TextField(" in app_source and "addQuickPhrase()" in app_source and "removeQuickPhrase(at:" in app_source,
+          "v0.6.1: 本体アプリで定型文の登録・編集・削除")
+    for title in ("📅 日時", "📋 貼付", "📝 定型文", "😊 絵文字"):
+        check(f'"{title}"' in kvc_source, f"v0.6.1: ツールバーボタン {title}")
+    check("configureToolbar()" in kvc_source and "toolbarStack" in kvc_source and "tapToolbarButton" in kvc_source,
+          "v0.6.1: ツールバーは 1 行の toolbarStack（configureToolbar）")
+    check("view.heightAnchor.constraint(equalToConstant: 330)" in kvc_source,
+          "v0.6.1: キーボードの高さ 330（ツールバー 1 行分を追加）")
+    check("toolbarStack.topAnchor.constraint(equalTo: candidateBar.bottomAnchor, constant: 3)" in kvc_source
+          and "toolbarStack.heightAnchor.constraint(equalToConstant: 26)" in kvc_source
+          and "keyGridView.topAnchor.constraint(equalTo: toolbarStack.bottomAnchor, constant: 3)" in kvc_source,
+          "v0.6.1: ツールバーは候補バーの下・キーグリッドの上に高さ 26")
+
+    # ① 日付・時刻（YYYY/MM/DD・HH:mm・YYYY/MM/DD HH:mm）
+    for fmt in ('dateFormatter.dateFormat = "yyyy/MM/dd"', 'timeFormatter.dateFormat = "HH:mm"',
+                'dateTimeFormatter.dateFormat = "yyyy/MM/dd HH:mm"', 'Locale(identifier: "en_US_POSIX")'):
+        check(fmt in kvc_source, f"v0.6.1: 日時フォーマット {fmt}")
+    check("buildDateTimeBody" in kvc_source, "v0.6.1: 日付・時刻パネル（buildDateTimeBody）")
+
+    # ② 貼り付け（UIPasteboard.general.string の 1 件を直接挿入・空なら案内）
+    check("UIPasteboard.general.string" in kvc_source, "v0.6.1: 貼り付けは UIPasteboard.general.string")
+    check("クリップボードに文字がありません" in kvc_source, "v0.6.1: 貼り付け先が空のときの案内表示")
+    check("showToast(" in kvc_source and "hideToast()" in kvc_source,
+          "v0.6.1: 小さな案内表示（toast）は自動で破棄")
+
+    # ④ 絵文字・顔文字・記号（タブ切替・外部フォント/画像不使用）
+    check("kaomojiList" in kvc_source and "emojiList" in kvc_source and "symbolList" in kvc_source,
+          "v0.6.1: 顔文字・絵文字・記号の定番リスト")
+    check('["顔文字", "絵文字", "記号"].enumerated()' in kvc_source and "tapCharacterTab" in kvc_source,
+          "v0.6.1: 顔文字 / 絵文字 / 記号 のタブ切替")
+    check("addGrid(items:" in kvc_source and "makeItemButton(" in kvc_source,
+          "v0.6.1: パネルの軽量グリッド（コード生成）")
+
+    # 遅延生成・破棄（メモリ対策）＋既存機能の維持
+    check("private func openPanel(_ kind: ToolbarPanelKind)" in kvc_source
+          and "private func closePanel()" in kvc_source
+          and "panelView?.removeFromSuperview()" in kvc_source and "panelView = nil" in kvc_source,
+          "v0.6.1: パネルは押下時のみ生成し、閉じたら removeFromSuperview で破棄")
+    check("private var panelView: UIView?" in kvc_source, "v0.6.1: パネルは 1 つだけ保持（optional）")
+    check(kvc_source.count("closePanel()") >= 4, "v0.6.1: closePanel を画面非表示・メモリ警告・入力後にも呼ぶ")
+    check("private func insertFromToolbar(_ text: String)" in kvc_source and "handle(.insert(text))" in kvc_source,
+          "v0.6.1: ツールバー入力は .insert 経路（変換中は確定してから挿入）")
+    for sym in ("toolbarBackground", "toolbarBorder", "toolbarButtonFace", "panelBackground", "toastBorder"):
+        check(sym in raw_merged, f"v0.6.1: さくらピンクのテーマ色 {sym}")
 
     # v0.5.0-exp1: 非公開 API・危険な延長技は拡張側に入れない（UIApplication.shared 等は拡張のコードに含めない）
     ext_raw = "\n".join(p.read_text(encoding="utf-8") for p in sorted(ext_sources_path.glob("*.swift")))

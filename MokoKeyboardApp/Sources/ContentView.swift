@@ -7,18 +7,21 @@ import UIKit
 /// 関門2の本体アプリ最小画面。
 /// キーボード有効化手順と、App Group 経由の phys_footprint 計測ログ・拡張側の状態を表示する。
 /// v0.6.0: 音声入力（オンデバイス音声認識）の許可ボタンと判定材料の表示（準備短縮・話し終わり自動オフ）。
+/// v0.6.1: 定型文の登録・編集画面を追加（App Group でキーボードのツールバー「📝 定型文」と共有）。
 struct ContentView: View {
     @State private var log: FootprintLog = FootprintLogStore.load()
     @State private var resolution: AppGroup.Resolution = AppGroup.resolve()
     @State private var appFootprintText: String = MemoryFormat.megabytes(MemoryProbe.current().primaryBytes)
     @State private var dictationSnapshot: DictationCapability.Snapshot? = nil
     @State private var permissionRequestInFlight: Bool = false
+    @State private var quickPhrases: [String] = []
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 setupSection
                 dictationSection
+                quickPhraseSection
                 memorySection
                 groupSection
             }
@@ -52,7 +55,7 @@ struct ContentView: View {
 
     private var dictationSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("音声入力（v0.6.0・オンデバイス認識のみ）")
+            Text("音声入力（オンデバイス認識のみ）")
                 .font(.headline)
 
             if let snapshot = dictationSnapshot {
@@ -103,6 +106,46 @@ struct ContentView: View {
             .disabled(permissionRequestInFlight)
 
             Text("※ キーボード拡張からは許可のダイアログを出せないため、この本体アプリで一度許可してください。\n※ 音声はオンデバイス音声認識（requiresOnDeviceRecognition = true）だけで処理し、サーバーへは送信しません。オンデバイス非対応の端末では音声入力は利用不可になります。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var quickPhraseSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("定型文（v0.6.1・キーボードのツールバー「📝 定型文」）")
+                .font(.headline)
+            Text("ここで登録・編集した定型文は、キーボード上部の「📝 定型文」からワンタップで入力できます。App Group 経由でキーボードと共有し、外部へは送信しません。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            ForEach(Array(quickPhrases.indices), id: \.self) { index in
+                HStack(spacing: 8) {
+                    TextField("定型文 \(index + 1)", text: quickPhraseBinding(at: index))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.body)
+                    Button(role: .destructive) {
+                        removeQuickPhrase(at: index)
+                    } label: {
+                        Text("削除")
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+
+            if quickPhrases.count < QuickPhraseStore.maxPhraseCount {
+                Button {
+                    addQuickPhrase()
+                } label: {
+                    Text("＋ 定型文を追加")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+
+            Text("登録数: \(quickPhrases.count) / \(QuickPhraseStore.maxPhraseCount)（1件 \(QuickPhraseStore.maxPhraseLength) 文字まで・空欄は保存されません）")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -196,7 +239,7 @@ struct ContentView: View {
     private var versionLabel: String {
         let label = Bundle.main.object(forInfoDictionaryKey: "MokoVersionLabel") as? String
         let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        return "\(label ?? "v0.6.0")（\(short ?? "0.6.0")）"
+        return "\(label ?? "v0.6.1")（\(short ?? "0.6.1")）"
     }
 
     private func entitlementsText(_ value: AppGroup.Resolution) -> String {
@@ -242,6 +285,32 @@ struct ContentView: View {
         resolution = AppGroup.resolve()
         appFootprintText = MemoryFormat.megabytes(MemoryProbe.current().primaryBytes)
         dictationSnapshot = DictationCapability.snapshot()
+        quickPhrases = QuickPhraseStore.load(resolution: resolution)
+    }
+
+    private func quickPhraseBinding(at index: Int) -> Binding<String> {
+        Binding(
+            get: {
+                guard index < quickPhrases.count else { return "" }
+                return quickPhrases[index]
+            },
+            set: { newValue in
+                guard index < quickPhrases.count else { return }
+                quickPhrases[index] = newValue
+                QuickPhraseStore.save(quickPhrases, resolution: resolution)
+            }
+        )
+    }
+
+    private func addQuickPhrase() {
+        guard quickPhrases.count < QuickPhraseStore.maxPhraseCount else { return }
+        quickPhrases.append("")
+    }
+
+    private func removeQuickPhrase(at index: Int) {
+        guard index < quickPhrases.count else { return }
+        quickPhrases.remove(at: index)
+        QuickPhraseStore.save(quickPhrases, resolution: resolution)
     }
 
     /// マイク → 音声認識の順に許可を求める（ダイアログは本体アプリでしか出せない）。

@@ -39,6 +39,16 @@ enum MokoTheme {
     static let chipBorder = UIColor(hex: 0xEB9FBA)
     static let chipFirstFace = UIColor(hex: 0xFAD2E0)
     static let chipFirstBorder = UIColor(hex: 0xE07EA2)
+
+    // v0.6.1: ツールバー・パネル（日付・時刻 / 貼り付け / 定型文 / 絵文字・顔文字・記号）
+    static let toolbarBackground = UIColor(hex: 0xFFF7FA, alpha: 0.72)
+    static let toolbarBorder = UIColor(hex: 0xF0C2D3)
+    static let toolbarButtonFace = UIColor(hex: 0xFFFFFF, alpha: 0.86)
+    static let toolbarButtonBorder = UIColor(hex: 0xEB9FBA)
+    static let panelBackground = UIColor(hex: 0xFFF5F9, alpha: 0.97)
+    static let panelBorder = UIColor(hex: 0xE7A6BF)
+    static let toastBackground = UIColor(hex: 0xFFFFFF, alpha: 0.96)
+    static let toastBorder = UIColor(hex: 0xE07EA2)
 }
 
 extension UIColor {
