@@ -21,7 +21,7 @@ EXT_BUNDLE_ID = "jp.moko.keyboard.ios.keyboard"
 APP_GROUP = "group.jp.moko.keyboard.ios"
 DEPLOYMENT_TARGET = "16.0"
 MOZC_COMMIT = "ddd9730b068387631e3b4d212314ef0ed93befe0"
-VERSION_LABEL = "v0.5.0-exp2"
+VERSION_LABEL = "v0.6.0"
 
 errors: list[str] = []
 notes: list[str] = []
@@ -130,7 +130,7 @@ def check_project_yml() -> None:
     check("-lc++" in text and "-framework CoreFoundation" in text,
           "project.yml: OTHER_LDFLAGS に -lc++ / CoreFoundation")
     # v0.5.0-exp1: 音声入力の実験（WebKit / Speech / AVFoundation）とバージョン
-    check('MARKETING_VERSION: "0.5.0"' in lines, "project.yml: MARKETING_VERSION = 0.5.0")
+    check('MARKETING_VERSION: "0.6.0"' in lines, "project.yml: MARKETING_VERSION = 0.6.0")
     for framework in ("WebKit.framework", "Speech.framework", "AVFoundation.framework"):
         check(
             text.count(f"- sdk: {framework}") == 2,
@@ -378,7 +378,7 @@ def check_swift() -> None:
     check("window.__mokoPing" in dict_source and "window.__mokoStop" in dict_source,
           "音声入力: native→JS のハートビート ping と stop")
     check("heartbeatInterval: TimeInterval = 1.0" in dict_stripped, "音声入力: ping は 1 秒ごと")
-    check("startTimeout: TimeInterval = 2.0" in dict_stripped, "音声入力: 2 秒の起動タイムアウト")
+    check("startTimeout: TimeInterval = 5.0" in dict_stripped, "v0.6.0: 起動タイムアウトは 5 秒")
     check("webViewWebContentProcessDidTerminate" in dict_stripped, "音声入力: WebContent プロセス終了を検知")
     check("sampleRate: Double = 16_000" in dict_stripped and "chunkSamples = 1600" in dict_stripped,
           "音声入力: 16kHz モノラル Int16・100ms（1600 サンプル）チャンク")
@@ -391,7 +391,7 @@ def check_swift() -> None:
     check("func start(in view: UIView)" in dict_stripped and "private func createWebView(in view: UIView)" in dict_stripped,
           "音声入力: WKWebView はマイク押下（start）時に遅延生成")
     check("removeFromSuperview()" in dict_stripped and "self.webView = nil" in dict_stripped,
-          "音声入力: 停止・終了時に WKWebView を即座に破棄")
+          "音声入力: 破棄時（cancel・画面非表示・メモリ警告・エラー）は WKWebView を即座に破棄")
     check("webView.stopLoading()" in dict_stripped and "removeScriptMessageHandler" in dict_stripped,
           "音声入力: WebView の停止とメッセージハンドラの解除")
     check("func cancel()" in dict_stripped and "dictation.cancel()" in kvc_source,
@@ -406,6 +406,34 @@ def check_swift() -> None:
           "本体アプリ: ja-JP recognizer と supportsOnDeviceRecognition の表示")
     check("DictationCapability" in kvc_source and "DictationCapability" in app_source,
           "音声入力: 本体と拡張で同じ判定（DictationCapability）を表示")
+
+    # v0.6.0 ①: 準備中の短縮（待機 WKWebView の再利用・停止時はマイクだけ即オフ・audioFormat は init で 1 度生成）
+    check("silenceStopDelay: TimeInterval = 2.0" in dict_stripped,
+          "v0.6.0: 無音自動停止は 2.0 秒（silenceStopDelay）")
+    check("noSpeechTimeout: TimeInterval = 5.0" in dict_stripped,
+          "v0.6.0: 無発話の自動停止は 5.0 秒（noSpeechTimeout）")
+    check("isPageLoaded" in dict_stripped and "if let webView = webView, isPageLoaded" in dict_stripped,
+          "v0.6.0: 読み込み済みの待機 WKWebView を再利用")
+    check("stopCaptureKeepingWebView()" in dict_stripped and "private func stopCaptureKeepingWebView()" in dict_stripped,
+          "v0.6.0: 録音停止時は JS の __mokoStop でマイクを即オフし WebView を残す")
+    check("finishRecognition(teardown: Bool = false)" in dict_stripped,
+          "v0.6.0: 確定は WebView を残し、録音中の認識エラーは teardown")
+    check("private let audioFormat: AVAudioFormat?" in dict_stripped and "override init()" in dict_stripped,
+          "v0.6.0: audioFormat は init() で 1 度だけ生成")
+    check("scheduleSilenceStopTimer()" in dict_stripped and "scheduleNoSpeechTimeout()" in dict_stripped,
+          "v0.6.0: 無音・無発話の自動停止タイマーを張る")
+    check("didReceiveMemoryWarning()" in kvc_source and "dictation.cancel()" in kvc_source,
+          "v0.6.0: didReceiveMemoryWarning で音声用 WebView を完全破棄")
+    check("override func didReceiveMemoryWarning()" in kvc_source,
+          "v0.6.0: KeyboardViewController が didReceiveMemoryWarning を override")
+    check("音声: 録音中（話し終えると自動停止）" in kvc_source,
+          "v0.6.0: 録音中ラベルに自動停止の案内")
+    check("音声: 待機（オンデバイス対応）" in cap_source,
+          "v0.6.0: 待機時の案内は「音声: 待機（オンデバイス対応）」")
+    check("result.isFinal" in dict_stripped and "finishRecognition()" in dict_stripped,
+          "v0.6.0: result.isFinal で即座に確定・idle へ戻す")
+    check("v0.6.0" in app_source and "v0.6.0" in cap_source and "v0.6.0" in kvc_source,
+          "v0.6.0: 本体・共有・拡張の表記が v0.6.0")
 
     # v0.5.0-exp1: 非公開 API・危険な延長技は拡張側に入れない（UIApplication.shared 等は拡張のコードに含めない）
     ext_raw = "\n".join(p.read_text(encoding="utf-8") for p in sorted(ext_sources_path.glob("*.swift")))

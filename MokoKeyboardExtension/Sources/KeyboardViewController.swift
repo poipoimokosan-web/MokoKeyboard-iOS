@@ -107,7 +107,7 @@ final class KeyboardViewController: UIInputViewController {
     private let keyGridView = KeyGridView()
     private var keyViews: [FlickKeyView] = []
 
-    // MARK: - v0.5.0-exp1: 音声入力（オンデバイス音声認識の実験。音声用の Web ビューはマイク押下時だけ遅延生成）
+    // MARK: - v0.6.0: 音声入力（オンデバイス音声認識。音声用の Web ビューは初回のマイク押下時だけ遅延生成し、待機中は再利用）
     private let dictation = DictationManager()
     private let dictationMicButton = UIButton(type: .custom)
     private let dictationMicGlyph = KeyGlyphView()
@@ -146,6 +146,12 @@ final class KeyboardViewController: UIInputViewController {
         refreshMemory(isLaunch: false, forcePersist: true)
         commitCompositionAsIs()
         mozc.reset()
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        // v0.6.0: メモリ警告時は待機中の音声用 Web ビューも含めて完全破棄する。
+        dictation.cancel()
     }
 
     override func viewDidLayoutSubviews() {
@@ -404,7 +410,7 @@ final class KeyboardViewController: UIInputViewController {
         refreshTimer = nil
     }
 
-    // MARK: - v0.5.0-exp1: 音声入力（オンデバイス音声認識）
+    // MARK: - v0.6.0: 音声入力（オンデバイス音声認識）
 
     private func configureDictation() {
         dictationLabel.font = .systemFont(ofSize: 7.0, weight: .semibold)
@@ -445,7 +451,7 @@ final class KeyboardViewController: UIInputViewController {
             let snapshot = DictationCapability.snapshot()
             let guide = DictationCapability.compactGuide(for: snapshot)
             let blocking = DictationCapability.blockingReason(for: snapshot)
-            let summary = blocking.map { "利用不可（\($0)）" } ?? "待機（exp2・オンデバイス対応・マイクで試行）"
+            let summary = blocking.map { "利用不可（\($0)）" } ?? "待機（v0.6.0・オンデバイス対応）"
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.dictationCapabilityChecked = true
@@ -498,7 +504,7 @@ final class KeyboardViewController: UIInputViewController {
             if dictationCapabilityChecked {
                 let snapshot = DictationCapability.snapshot()
                 if DictationCapability.blockingReason(for: snapshot) == nil {
-                    dictationStatusSummary = "待機（exp2・オンデバイス対応・マイクで試行）"
+                    dictationStatusSummary = "待機（v0.6.0・オンデバイス対応）"
                 } else {
                     dictationStatusSummary = "利用不可（\(DictationCapability.blockingReason(for: snapshot) ?? "不明")）"
                 }
@@ -512,8 +518,8 @@ final class KeyboardViewController: UIInputViewController {
             dictationStatusSummary = dictationStatusWithDiagnostics("準備中")
         case .recording:
             setDictationMicActive(true)
-            dictationLabel.text = "音声: 録音中（タップで停止）\nオンデバイス認識・通信なし"
-            dictationStatusSummary = dictationStatusWithDiagnostics("録音中（オンデバイス認識）")
+            dictationLabel.text = "音声: 録音中（話し終えると自動停止）\nタップでも停止・オンデバイス認識・通信なし"
+            dictationStatusSummary = dictationStatusWithDiagnostics("録音中（オンデバイス認識・話し終えると自動停止）")
         case .finishing:
             setDictationMicActive(false)
             dictationLabel.text = "音声: 確定中…"
@@ -526,7 +532,7 @@ final class KeyboardViewController: UIInputViewController {
         persistDictationStatus()
     }
 
-    /// v0.5.0-exp2: start() 時点の .appex 側 speechAuth / mic 生値を dictationStatus に添える。
+    /// v0.6.0: start() 時点の .appex 側 speechAuth / mic 生値を dictationStatus に添える。
     private func dictationStatusWithDiagnostics(_ base: String) -> String {
         let diagnostics = dictation.startDiagnostics
         return diagnostics.isEmpty ? base : "\(base) / \(diagnostics)"

@@ -4,28 +4,41 @@ import Speech
 import UIKit
 import WebKit
 
-/// v0.5.0-exp2: キーボード拡張の中で WKWebView の getUserMedia を使ってマイク音声を取り出し、
+/// v0.6.0: キーボード拡張の中で WKWebView の getUserMedia を使ってマイク音声を取り出し、
 /// SFSpeechAudioBufferRecognitionRequest（オンデバイス認識だけ）へ流し込む音声入力マネージャ。
 ///
-/// - exp2: 拡張側（.appex）では SFSpeechRecognizer.authorizationStatus() が .notDetermined、
-///   AVAudioSession.recordPermission が .undetermined を返すケースがあるため、事前の許可ガードで
-///   打ち切らずに recognitionTask と getUserMedia を実際に走らせ、返ってきたエラーをそのまま出す。
-///   開始時の speechAuth / mic の生値は startDiagnostics に残す（dictationStatus へ保存される）。
+/// - v0.5.0-exp2 の切り分けは維持: 拡張側（.appex）では SFSpeechRecognizer.authorizationStatus() が
+///   .notDetermined、AVAudioSession.recordPermission が .undetermined を返すケースがあるため、
+///   事前の許可ガードで打ち切らずに recognitionTask と getUserMedia を実際に走らせ、返ってきたエラーを
+///   そのまま出す。開始時の speechAuth / mic の生値は startDiagnostics に残す（dictationStatus へ保存される）。
 ///
-/// - WKWebView はマイクボタン押下時（start）だけ生成し、停止・終了・エラー・画面非表示で即座に破棄する。
-///   通常のキー入力（hitTest / touchesBegan）には一切関与しない。
+/// - v0.6.0 ① 準備中の短縮: WKWebView は初回のマイクボタン押下時（start）だけ遅延生成する。
+///   録音停止（手動 stop / 無音自動停止）時は JS の window.__mokoStop() で track.stop() と
+///   AudioContext.close() を即座に実行してマイクを確実にオフにしつつ、読み込んだままの待機 WKWebView は
+///   キーボードが開いている間だけ再利用する（次回のマイク押下時は window.__mokoStart() だけ呼んで即録音開始）。
+///   cancel()・画面非表示（viewWillDisappear）・didReceiveMemoryWarning・エラー時は
+///   teardownWebView() で完全破棄してメモリリーク・常駐を防ぐ。
+/// - v0.6.0 ② 話し終わり自動オフ: 認識テキスト（lastText）が非空になり内容が更新されるたびに
+///   2.0 秒（silenceStopDelay）の自動停止タイマーをリセットし、2.0 秒間更新がなければ自動で stop()。
+///   一度も発話テキストが出ない場合は 5.0 秒（noSpeechTimeout）で自動 stop() して待機に戻す。
+///   result.isFinal == true が来た場合も即座にマイクを停止して確定・idle へ戻す。
+/// - 通常のキー入力（hitTest / touchesBegan）には一切関与しない。
 /// - JS 側で 16kHz モノラル Int16 PCM に変換し、100ms（1600 サンプル）ごとの base64 チャンクを
 ///   WKScriptMessageHandler 経由で受け取る（21ms 連投はしない）。
 /// - 認識は requiresOnDeviceRecognition = true 固定。オンデバイス非対応ならサーバーへは送らず失敗する。
-/// - マイク押下から 2 秒以内に録音が始まらなければタイムアウトして WebView を破棄する。
+/// - マイク押下から 5 秒以内に録音が始まらなければタイムアウトして WebView を破棄する。
 /// - native→JS へ 1 秒ごとに ping を送り、途絶えたら JS 側が track.stop() と AudioContext.close() を実行する。
 /// - 公開 API のみ（WebKit / Speech / AVFoundation）。スリープ抑止や隠し動画ループは使わない。
 final class DictationManager: NSObject {
     static let sampleRate: Double = 16_000
     /// 100ms 分のサンプル数（16kHz モノラル Int16）。
     static let chunkSamples = 1600
-    /// マイク押下から録音開始（JS の started）までの待ち時間上限。
-    static let startTimeout: TimeInterval = 2.0
+    /// マイク押下から録音開始（JS の started）までの待ち時間上限（v0.6.0: 2.0 → 5.0 秒）。
+    static let startTimeout: TimeInterval = 5.0
+    /// v0.6.0: 認識テキストの更新が止まってから自動で stop() するまでの無音時間（秒）。
+    static let silenceStopDelay: TimeInterval = 2.0
+    /// v0.6.0: 録音開始後に一度も発話テキストが出ないときの自動 stop() までの時間（秒）。
+    static let noSpeechTimeout: TimeInterval = 5.0
     /// 停止操作から最終結果を待つ上限。
     static let finishTimeout: TimeInterval = 1.5
     /// native→JS の ping 間隔（秒）。
@@ -68,13 +81,28 @@ final class DictationManager: NSObject {
     private var heartbeatTimer: Timer?
     private var startTimeoutWork: DispatchWorkItem?
     private var finishTimeoutWork: DispatchWorkItem?
+    private var silenceStopWork: DispatchWorkItem?
+    private var noSpeechWork: DispatchWorkItem?
     private var recognizer: SFSpeechRecognizer?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
-    private var audioFormat: AVAudioFormat?
+    /// v0.6.0: audioFormat は init() で 1 度だけ生成して使い回す。
+    private let audioFormat: AVAudioFormat?
+    /// v0.6.0: 再利用中の WKWebView に音声入力ページが読み込み済みか。
+    private var isPageLoaded = false
     private var lastText = ""
     /// v0.5.0-exp2: start() 時点の拡張側の許可状態の生値（診断用。dictationStatus に残す）。
     private(set) var startDiagnostics = ""
+
+    override init() {
+        audioFormat = AVAudioFormat(
+            commonFormat: .pcmFormatInt16,
+            sampleRate: DictationManager.sampleRate,
+            channels: 1,
+            interleaved: true
+        )
+        super.init()
+    }
 
     static func rawSpeechAuthText(_ status: SFSpeechRecognizerAuthorizationStatus) -> String {
         switch status {
@@ -99,6 +127,8 @@ final class DictationManager: NSObject {
         heartbeatTimer?.invalidate()
         startTimeoutWork?.cancel()
         finishTimeoutWork?.cancel()
+        silenceStopWork?.cancel()
+        noSpeechWork?.cancel()
         task?.cancel()
     }
 
@@ -107,8 +137,11 @@ final class DictationManager: NSObject {
     /// マイクボタン押下で呼ぶ。前提を確認し、WKWebView を遅延生成して録音を始める。
     func start(in view: UIView) {
         guard !isActive else { return }
-        teardownWebView()
         cancelRecognition()
+        cancelStartTimeout()
+        cancelFinishTimeout()
+        cancelSilenceStopTimer()
+        cancelNoSpeechTimeout()
         lastText = ""
 
         // v0.5.0-exp2: 開始時点の .appex 側の許可状態の生値を残す（dictationStatus に載せる）。
@@ -127,14 +160,7 @@ final class DictationManager: NSObject {
         // v0.5.0-exp2: authorizationStatus() == .authorized / microphoneStatus() == .granted の
         // 事前ブロックは外した。拡張側では .notDetermined / .undetermined を返すケースがあり、
         // ここで止めずに recognitionTask と getUserMedia を実際に走らせて結果のエラーを出す。
-        if audioFormat == nil {
-            audioFormat = AVAudioFormat(
-                commonFormat: .pcmFormatInt16,
-                sampleRate: Self.sampleRate,
-                channels: 1,
-                interleaved: true
-            )
-        }
+        // v0.6.0: audioFormat は init() で 1 度だけ生成済み。
         guard audioFormat != nil else {
             phase = .unavailable("音声処理の初期化に失敗")
             return
@@ -152,11 +178,18 @@ final class DictationManager: NSObject {
             }
         }
         phase = .preparing
-        createWebView(in: view)
+        if let webView = webView, isPageLoaded {
+            // v0.6.0: 待機中の WKWebView を再利用し、JS の __mokoStart() だけ呼んで即座に録音を始める。
+            webView.evaluateJavaScript("window.__mokoStart && window.__mokoStart(); 0", completionHandler: nil)
+        } else {
+            teardownWebView()
+            createWebView(in: view)
+        }
         scheduleStartTimeout()
     }
 
-    /// 録音中・準備中にもう一度マイクボタンが押されたとき。録音を止めて最終結果を待つ。
+    /// 録音中・準備中にもう一度マイクボタンが押されたとき、または無音自動停止タイマーから呼ばれる。
+    /// 録音を止めて最終結果を待つ。
     func stop() {
         switch phase {
         case .idle, .unavailable, .finishing:
@@ -168,19 +201,26 @@ final class DictationManager: NSObject {
             onRecognitionEnded?()
         case .recording:
             phase = .finishing
-            teardownWebView()
+            cancelSilenceStopTimer()
+            cancelNoSpeechTimeout()
+            stopHeartbeat()
+            // v0.6.0: 停止時は JS の track.stop() / AudioContext.close() を即座に実行してマイクを確実にオフにし、
+            // 読み込んだままの WKWebView は再利用のため残す。
+            stopCaptureKeepingWebView()
             request?.endAudio()
             scheduleFinishTimeout()
         }
     }
 
-    /// 画面非表示・キー入力の割り込みなどで即座に止めて破棄する（挿入済みテキストはそのまま残す）。
+    /// 画面非表示・キー入力の割り込み・メモリ警告などで即座に止めて WebView ごと破棄する（挿入済みテキストはそのまま残す）。
     func cancel() {
         guard isActive || webView != nil else { return }
         teardownWebView()
         cancelRecognition()
         cancelStartTimeout()
         cancelFinishTimeout()
+        cancelSilenceStopTimer()
+        cancelNoSpeechTimeout()
         phase = .idle
         onRecognitionEnded?()
     }
@@ -204,12 +244,23 @@ final class DictationManager: NSObject {
         view.addSubview(webView)
         view.sendSubviewToBack(webView)
         self.webView = webView
+        isPageLoaded = false
         webView.loadHTMLString(Self.page, baseURL: Self.baseURL)
+    }
+
+    /// v0.6.0: 録音停止時にマイクだけを即座にオフにする（JS の track.stop() / AudioContext.close()）。
+    /// WKWebView 自体は破棄せず、待機状態のままキーボードが開いている間だけ再利用する。
+    private func stopCaptureKeepingWebView() {
+        guard let webView = webView else { return }
+        webView.evaluateJavaScript("window.__mokoStop && window.__mokoStop(); 0", completionHandler: nil)
     }
 
     private func teardownWebView() {
         stopHeartbeat()
         cancelStartTimeout()
+        cancelSilenceStopTimer()
+        cancelNoSpeechTimeout()
+        isPageLoaded = false
         guard let webView = webView else { return }
         webView.evaluateJavaScript("window.__mokoStop && window.__mokoStop(); 0", completionHandler: nil)
         webView.stopLoading()
@@ -252,6 +303,38 @@ final class DictationManager: NSObject {
         finishTimeoutWork = nil
     }
 
+    /// v0.6.0: 認識テキストが更新されるたびに呼び直し、2.0 秒間更新がなければ自動で stop() する。
+    private func scheduleSilenceStopTimer() {
+        cancelSilenceStopTimer()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.phase == .recording else { return }
+            self.stop()
+        }
+        silenceStopWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.silenceStopDelay, execute: work)
+    }
+
+    private func cancelSilenceStopTimer() {
+        silenceStopWork?.cancel()
+        silenceStopWork = nil
+    }
+
+    /// v0.6.0: 録音開始後に一度も発話テキストが出ないとき、5.0 秒で自動 stop() して押しっぱなし事故を防ぐ。
+    private func scheduleNoSpeechTimeout() {
+        cancelNoSpeechTimeout()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.phase == .recording, self.lastText.isEmpty else { return }
+            self.stop()
+        }
+        noSpeechWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.noSpeechTimeout, execute: work)
+    }
+
+    private func cancelNoSpeechTimeout() {
+        noSpeechWork?.cancel()
+        noSpeechWork = nil
+    }
+
     private func startHeartbeat() {
         stopHeartbeat()
         let timer = Timer(timeInterval: Self.heartbeatInterval, repeats: true) { [weak self] _ in
@@ -277,6 +360,7 @@ final class DictationManager: NSObject {
             cancelStartTimeout()
             phase = .recording
             startHeartbeat()
+            scheduleNoSpeechTimeout()
         case "chunk":
             guard phase == .recording,
                   let base64 = message["data"] as? String,
@@ -334,8 +418,16 @@ final class DictationManager: NSObject {
             if text != lastText {
                 lastText = text
                 onTextChange?(text)
+                if !text.isEmpty {
+                    // v0.6.0: 発話テキストが出たので無発話タイマーを止め、2.0 秒の無音自動停止を張り直す。
+                    cancelNoSpeechTimeout()
+                    if phase == .recording {
+                        scheduleSilenceStopTimer()
+                    }
+                }
             }
             if result.isFinal {
+                // v0.6.0: isFinal が来たら即座にマイクを停止して確定・idle へ戻す。
                 finishRecognition()
                 return
             }
@@ -350,8 +442,12 @@ final class DictationManager: NSObject {
                 } else {
                     fail(reason: Self.shortRecognitionError(error))
                 }
-            } else {
+            } else if phase == .finishing {
+                // 停止後に endAudio() へ応答して届く終了エラー（無発話など）は確定扱い。WebView は再利用のため残す。
                 finishRecognition()
+            } else {
+                // 録音中に認識エラー: テキストは残しつつ、エラー時は従来通り WebView を完全破棄する。
+                finishRecognition(teardown: true)
             }
         }
     }
@@ -365,10 +461,18 @@ final class DictationManager: NSObject {
         lastText = ""
     }
 
-    private func finishRecognition() {
-        teardownWebView()
+    private func finishRecognition(teardown: Bool = false) {
+        stopHeartbeat()
         cancelStartTimeout()
         cancelFinishTimeout()
+        cancelSilenceStopTimer()
+        cancelNoSpeechTimeout()
+        if teardown {
+            teardownWebView()
+        } else {
+            // v0.6.0: マイクだけを即座にオフにし、読み込んだままの WKWebView は再利用のため残す。
+            stopCaptureKeepingWebView()
+        }
         cancelRecognition()
         phase = .idle
         onRecognitionEnded?()
@@ -378,6 +482,8 @@ final class DictationManager: NSObject {
         teardownWebView()
         cancelStartTimeout()
         cancelFinishTimeout()
+        cancelSilenceStopTimer()
+        cancelNoSpeechTimeout()
         cancelRecognition()
         phase = .unavailable(reason)
         onRecognitionEnded?()
@@ -530,7 +636,9 @@ extension DictationManager: WKUIDelegate, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard phase == .preparing, webView === self.webView else { return }
+        guard webView === self.webView else { return }
+        isPageLoaded = true
+        guard phase == .preparing else { return }
         webView.evaluateJavaScript("window.__mokoStart && window.__mokoStart(); 0", completionHandler: nil)
     }
 
