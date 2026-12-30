@@ -21,7 +21,7 @@ EXT_BUNDLE_ID = "jp.moko.keyboard.ios.keyboard"
 APP_GROUP = "group.jp.moko.keyboard.ios"
 DEPLOYMENT_TARGET = "16.0"
 MOZC_COMMIT = "ddd9730b068387631e3b4d212314ef0ed93befe0"
-VERSION_LABEL = "v0.5.0-exp1"
+VERSION_LABEL = "v0.5.0-exp2"
 
 errors: list[str] = []
 notes: list[str] = []

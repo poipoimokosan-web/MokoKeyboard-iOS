@@ -4,8 +4,13 @@ import Speech
 import UIKit
 import WebKit
 
-/// v0.5.0-exp1: キーボード拡張の中で WKWebView の getUserMedia を使ってマイク音声を取り出し、
+/// v0.5.0-exp2: キーボード拡張の中で WKWebView の getUserMedia を使ってマイク音声を取り出し、
 /// SFSpeechAudioBufferRecognitionRequest（オンデバイス認識だけ）へ流し込む音声入力マネージャ。
+///
+/// - exp2: 拡張側（.appex）では SFSpeechRecognizer.authorizationStatus() が .notDetermined、
+///   AVAudioSession.recordPermission が .undetermined を返すケースがあるため、事前の許可ガードで
+///   打ち切らずに recognitionTask と getUserMedia を実際に走らせ、返ってきたエラーをそのまま出す。
+///   開始時の speechAuth / mic の生値は startDiagnostics に残す（dictationStatus へ保存される）。
 ///
 /// - WKWebView はマイクボタン押下時（start）だけ生成し、停止・終了・エラー・画面非表示で即座に破棄する。
 ///   通常のキー入力（hitTest / touchesBegan）には一切関与しない。
@@ -68,6 +73,27 @@ final class DictationManager: NSObject {
     private var task: SFSpeechRecognitionTask?
     private var audioFormat: AVAudioFormat?
     private var lastText = ""
+    /// v0.5.0-exp2: start() 時点の拡張側の許可状態の生値（診断用。dictationStatus に残す）。
+    private(set) var startDiagnostics = ""
+
+    static func rawSpeechAuthText(_ status: SFSpeechRecognizerAuthorizationStatus) -> String {
+        switch status {
+        case .notDetermined: return "notDetermined(raw=\(status.rawValue))"
+        case .denied: return "denied(raw=\(status.rawValue))"
+        case .restricted: return "restricted(raw=\(status.rawValue))"
+        case .authorized: return "authorized(raw=\(status.rawValue))"
+        @unknown default: return "unknown(raw=\(status.rawValue))"
+        }
+    }
+
+    static func rawMicrophoneText(_ permission: AVAudioSession.RecordPermission) -> String {
+        switch permission {
+        case .undetermined: return "undetermined(raw=\(permission.rawValue))"
+        case .denied: return "denied(raw=\(permission.rawValue))"
+        case .granted: return "granted(raw=\(permission.rawValue))"
+        @unknown default: return "unknown(raw=\(permission.rawValue))"
+        }
+    }
 
     deinit {
         heartbeatTimer?.invalidate()
@@ -85,6 +111,11 @@ final class DictationManager: NSObject {
         cancelRecognition()
         lastText = ""
 
+        // v0.5.0-exp2: 開始時点の .appex 側の許可状態の生値を残す（dictationStatus に載せる）。
+        let speechAuth = SFSpeechRecognizer.authorizationStatus()
+        let mic = DictationCapability.microphoneStatus()
+        startDiagnostics = "speechAuth=\(Self.rawSpeechAuthText(speechAuth)) mic=\(Self.rawMicrophoneText(mic))"
+
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: DictationCapability.localeIdentifier)) else {
             phase = .unavailable("ja-JPの音声認識が利用できません")
             return
@@ -93,14 +124,9 @@ final class DictationManager: NSObject {
             phase = .unavailable("オンデバイス認識に非対応")
             return
         }
-        guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
-            phase = .unavailable("音声認識が未許可（本体アプリで許可）")
-            return
-        }
-        guard DictationCapability.microphoneStatus() == .granted else {
-            phase = .unavailable("マイクが未許可（本体アプリで許可）")
-            return
-        }
+        // v0.5.0-exp2: authorizationStatus() == .authorized / microphoneStatus() == .granted の
+        // 事前ブロックは外した。拡張側では .notDetermined / .undetermined を返すケースがあり、
+        // ここで止めずに recognitionTask と getUserMedia を実際に走らせて結果のエラーを出す。
         if audioFormat == nil {
             audioFormat = AVAudioFormat(
                 commonFormat: .pcmFormatInt16,
@@ -267,18 +293,24 @@ final class DictationManager: NSObject {
         }
     }
 
+    /// v0.5.0-exp2: JS 側 getUserMedia のエラー名・メッセージを削らず短い文言で出す。
     private static func shortErrorMessage(_ raw: String?) -> String {
-        let text = raw ?? ""
-        if text.contains("NotAllowedError") || text.contains("Permission") {
-            return "マイクが許可されていません"
+        let text = (raw ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\n", with: " ")
+        if text.isEmpty {
+            return "getUserMedia失敗（詳細なし）"
         }
-        if text.contains("NotFoundError") {
-            return "マイクが見つかりません"
-        }
-        if text.contains("NotReadableError") {
-            return "マイクを使用できません"
-        }
-        return "音声入力を開始できません"
+        let clipped = text.count > 90 ? String(text.prefix(90)) + "…" : text
+        return "getUserMedia失敗: \(clipped)"
+    }
+
+    /// v0.5.0-exp2: 認識タスクが返したエラーの domain / code / localizedDescription を残す。
+    private static func shortRecognitionError(_ error: Error) -> String {
+        let ns = error as NSError
+        let desc = ns.localizedDescription.replacingOccurrences(of: "\n", with: " ")
+        let clipped = desc.count > 60 ? String(desc.prefix(60)) + "…" : desc
+        return "音声認識エラー: \(ns.domain)(\(ns.code)) \(clipped)"
     }
 
     // MARK: - Audio / Recognition
@@ -311,12 +343,12 @@ final class DictationManager: NSObject {
                 scheduleFinishTimeout()
             }
         }
-        if error != nil {
+        if let error = error {
             if lastText.isEmpty {
                 if phase == .finishing {
                     finishRecognition()
                 } else {
-                    fail(reason: "音声認識エラー")
+                    fail(reason: Self.shortRecognitionError(error))
                 }
             } else {
                 finishRecognition()

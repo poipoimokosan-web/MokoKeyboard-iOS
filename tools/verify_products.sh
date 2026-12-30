@@ -60,7 +60,7 @@ for pair in "本体:$APP/Info.plist" "拡張:$APPEX/Info.plist"; do
   ok "$label Info.plist: NSMicrophoneUsageDescription / NSSpeechRecognitionUsageDescription あり"
 done
 LABEL="$(pb "$APPEX/Info.plist" :MokoVersionLabel)"
-[ "$LABEL" = "v0.5.0-exp1" ] || fail "拡張 MokoVersionLabel 不一致: $LABEL"
+[ "$LABEL" = "v0.5.0-exp2" ] || fail "拡張 MokoVersionLabel 不一致: $LABEL"
 ok "MokoVersionLabel = $LABEL"
 
 for pair in \

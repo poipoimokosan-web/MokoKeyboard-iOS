@@ -2,11 +2,14 @@ import AVFoundation
 import Foundation
 import Speech
 
-/// v0.5.0-exp1: 音声入力（オンデバイス音声認識）の前提チェック。
+/// v0.5.0-exp2: 音声入力（オンデバイス音声認識）の前提チェック。
 /// 本体アプリとキーボード拡張の両方で同じ判定を表示するために共有する。
 ///
 /// - 通信・サーバー送信は一切しない。オンデバイス認識（supportsOnDeviceRecognition）が
 ///   使えない場合はサーバーへフォールバックせず失敗させる。
+/// - exp2: 拡張側（.appex）では音声認識・マイクの許可が .notDetermined / .undetermined と
+///   読めるケースがあるため、許可状態だけでは「利用不可」と決めつけず実際に試行させる。
+///   止めるのは recognizer が作れない場合とオンデバイス認識に非対応の場合だけ。
 enum DictationCapability {
     static let localeIdentifier = "ja-JP"
 
@@ -66,11 +69,10 @@ enum DictationCapability {
 
     /// キーボード側で音声入力を始められるか。始められない場合は短い理由を返す。
     /// オンデバイス非対応（supportsOnDeviceRecognition == false）は必ず失敗させる。
+    /// v0.5.0-exp2: .appex 側の未許可（notDetermined / undetermined）だけではブロックしない。
     static func blockingReason(for snapshot: Snapshot) -> String? {
         guard snapshot.recognizerExists else { return "ja-JPの音声認識が利用できません" }
         guard snapshot.supportsOnDeviceRecognition else { return "オンデバイス認識に非対応" }
-        guard snapshot.speechAuthorization == .authorized else { return "音声認識が未許可（本体アプリで許可）" }
-        guard snapshot.microphoneGranted else { return "マイクが未許可（本体アプリで許可）" }
         return nil
     }
 
@@ -88,6 +90,6 @@ enum DictationCapability {
         if let reason = blockingReason(for: snapshot) {
             return "音声: 利用不可（\(reason)）\n" + materialSummary(for: snapshot)
         }
-        return "音声: 待機（オンデバイス認識）\n" + materialSummary(for: snapshot)
+        return "音声: 待機（exp2・マイクで試行）\n" + materialSummary(for: snapshot)
     }
 }

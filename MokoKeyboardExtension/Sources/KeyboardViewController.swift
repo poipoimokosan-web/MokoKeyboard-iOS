@@ -445,7 +445,7 @@ final class KeyboardViewController: UIInputViewController {
             let snapshot = DictationCapability.snapshot()
             let guide = DictationCapability.compactGuide(for: snapshot)
             let blocking = DictationCapability.blockingReason(for: snapshot)
-            let summary = blocking.map { "利用不可（\($0)）" } ?? "待機（オンデバイス対応・許可確認済み）"
+            let summary = blocking.map { "利用不可（\($0)）" } ?? "待機（exp2・オンデバイス対応・マイクで試行）"
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.dictationCapabilityChecked = true
@@ -498,7 +498,7 @@ final class KeyboardViewController: UIInputViewController {
             if dictationCapabilityChecked {
                 let snapshot = DictationCapability.snapshot()
                 if DictationCapability.blockingReason(for: snapshot) == nil {
-                    dictationStatusSummary = "待機（オンデバイス対応・許可確認済み）"
+                    dictationStatusSummary = "待機（exp2・オンデバイス対応・マイクで試行）"
                 } else {
                     dictationStatusSummary = "利用不可（\(DictationCapability.blockingReason(for: snapshot) ?? "不明")）"
                 }
@@ -509,21 +509,27 @@ final class KeyboardViewController: UIInputViewController {
         case .preparing:
             setDictationMicActive(true)
             dictationLabel.text = "音声: 準備中…"
-            dictationStatusSummary = "準備中"
+            dictationStatusSummary = dictationStatusWithDiagnostics("準備中")
         case .recording:
             setDictationMicActive(true)
             dictationLabel.text = "音声: 録音中（タップで停止）\nオンデバイス認識・通信なし"
-            dictationStatusSummary = "録音中（オンデバイス認識）"
+            dictationStatusSummary = dictationStatusWithDiagnostics("録音中（オンデバイス認識）")
         case .finishing:
             setDictationMicActive(false)
             dictationLabel.text = "音声: 確定中…"
-            dictationStatusSummary = "確定中"
+            dictationStatusSummary = dictationStatusWithDiagnostics("確定中")
         case .unavailable(let reason):
             setDictationMicActive(false)
             dictationLabel.text = "音声: 利用不可（\(reason)）\n標準キーボードの地球儀→マイクを使ってください"
-            dictationStatusSummary = "利用不可（\(reason)）"
+            dictationStatusSummary = dictationStatusWithDiagnostics("利用不可（\(reason)）")
         }
         persistDictationStatus()
+    }
+
+    /// v0.5.0-exp2: start() 時点の .appex 側 speechAuth / mic 生値を dictationStatus に添える。
+    private func dictationStatusWithDiagnostics(_ base: String) -> String {
+        let diagnostics = dictation.startDiagnostics
+        return diagnostics.isEmpty ? base : "\(base) / \(diagnostics)"
     }
 
     private func setDictationMicActive(_ active: Bool) {

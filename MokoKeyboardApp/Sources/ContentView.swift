@@ -6,7 +6,7 @@ import UIKit
 
 /// 関門2の本体アプリ最小画面。
 /// キーボード有効化手順と、App Group 経由の phys_footprint 計測ログ・拡張側の状態を表示する。
-/// v0.5.0-exp1: 音声入力（オンデバイス音声認識の実験）の許可ボタンと判定材料の表示を追加。
+/// v0.5.0-exp2: 音声入力（オンデバイス音声認識の実験）の許可ボタンと判定材料の表示を追加。
 struct ContentView: View {
     @State private var log: FootprintLog = FootprintLogStore.load()
     @State private var resolution: AppGroup.Resolution = AppGroup.resolve()
@@ -52,7 +52,7 @@ struct ContentView: View {
 
     private var dictationSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("音声入力（v0.5.0-exp1 実験・オンデバイス認識のみ）")
+            Text("音声入力（v0.5.0-exp2 実験・オンデバイス認識のみ）")
                 .font(.headline)
 
             if let snapshot = dictationSnapshot {
@@ -196,7 +196,7 @@ struct ContentView: View {
     private var versionLabel: String {
         let label = Bundle.main.object(forInfoDictionaryKey: "MokoVersionLabel") as? String
         let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        return "\(label ?? "v0.5.0-exp1")（\(short ?? "0.5.0")）"
+        return "\(label ?? "v0.5.0-exp2")（\(short ?? "0.5.0")）"
     }
 
     private func entitlementsText(_ value: AppGroup.Resolution) -> String {
